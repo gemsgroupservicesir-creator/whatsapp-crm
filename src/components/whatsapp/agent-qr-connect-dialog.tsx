@@ -106,7 +106,7 @@ function useAgentQrState({ active, onSessionChange }: UseAgentQrOptions) {
       onSessionChange?.(json);
       if (json?.session?.status === 'connected') {
         toast.success(`WhatsApp connected (${json.session.phoneNumber || 'ready'})`);
-      } else {
+      } else if (json?.qrDataUrl) {
         toast.success('QR code ready — scan with WhatsApp Linked Devices');
       }
     } catch {
@@ -324,9 +324,13 @@ function AgentQrContent({
     );
   }
 
+  const isRestartBanner =
+    status === 'connecting' &&
+    Boolean(sess?.lastError && /restart required/i.test(sess.lastError));
+
   return (
     <div className="space-y-4">
-      {sess?.lastError && (
+      {sess?.lastError && !isRestartBanner && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
           {sess.lastError}
         </div>
@@ -385,19 +389,25 @@ function AgentQrContent({
       ) : (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 px-6 py-8 text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <QrCode className="h-6 w-6" />
+            {status === 'connecting' ? (
+              <Loader2 className="h-6 w-6 animate-spin" />
+            ) : (
+              <QrCode className="h-6 w-6" />
+            )}
           </div>
           <p className="text-sm font-medium text-foreground">
             {status === 'connecting'
-              ? 'Generating your WhatsApp QR code...'
+              ? 'Connecting your WhatsApp session...'
               : 'Link your own WhatsApp number'}
           </p>
           <p className="mt-1 max-w-md text-xs text-muted-foreground">
-            Scan once with WhatsApp Linked Devices to send and receive lead messages directly in the Inbox using your own number — even when Cloud API templates expire.
+            {status === 'connecting'
+              ? 'Finishing device pairing with WhatsApp. This usually takes a few seconds.'
+              : 'Scan once with WhatsApp Linked Devices to send and receive lead messages directly in the Inbox using your own number — even when Cloud API templates expire.'}
           </p>
           <Button
             className="mt-4"
-            onClick={() => void startQr(false)}
+            onClick={() => void startQr(status === 'connecting')}
             disabled={starting}
           >
             {starting ? (
@@ -408,7 +418,7 @@ function AgentQrContent({
             ) : (
               <>
                 <QrCode className="mr-2 h-4 w-4" />
-                Generate QR Code
+                {status === 'connecting' ? 'Reset & New QR Code' : 'Generate QR Code'}
               </>
             )}
           </Button>

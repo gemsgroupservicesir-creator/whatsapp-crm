@@ -13,6 +13,10 @@ import makeWASocket, {
   jidNormalizedUser,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
+import {
+  computeCloseTransition,
+  shouldReuseActiveRuntime,
+} from './session-policy.mjs';
 
 const PORT = Number(process.env.PORT || 3001);
 const API_KEY = (process.env.WA_BRIDGE_API_KEY || '').trim();
@@ -30,6 +34,8 @@ app.use(express.json({ limit: '15mb' }));
 
 /** @type {Map<string, any>} */
 const runtimes = new Map();
+/** @type {Map<string, Promise<any>>} */
+const sessionStartLocks = new Map();
 let cachedWaVersion = null;
 
 async function resolveWaVersion() {
@@ -233,10 +239,24 @@ async function resolveRemotePhone(sock, key) {
   return fallback ? { phone: fallback, jid: key.remoteJid } : null;
 }
 
-async function startOrAttachSession(sessionId, options = {}) {
+function startOrAttachSession(sessionId, options = {}) {
   const cleanId = sanitizeSessionId(sessionId);
-  if (!cleanId) throw new Error('Invalid sessionId');
+  if (!cleanId) return Promise.reject(new Error('Invalid sessionId'));
 
+  const prev = sessionStartLocks.get(cleanId) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => _startOrAttachSessionUnlocked(cleanId, options));
+  sessionStartLocks.set(cleanId, next);
+  next.finally(() => {
+    if (sessionStartLocks.get(cleanId) === next) {
+      sessionStartLocks.delete(cleanId);
+    }
+  });
+  return next;
+}
+
+async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
   const existingMeta = await readSessionMeta(cleanId);
   const meta = {
     sessionId: cleanId,
@@ -248,15 +268,15 @@ async function startOrAttachSession(sessionId, options = {}) {
   await writeSessionMeta(cleanId, meta);
 
   let rt = runtimes.get(cleanId);
-  if (rt && !options.forceRestart) {
-    if (
-      rt.status === 'connected' ||
-      rt.status === 'qr_ready' ||
-      rt.status === 'connecting'
-    ) {
-      return rt;
-    }
+  if (shouldReuseActiveRuntime(rt, options)) {
+    rt.meta = meta;
+    return rt;
   }
+
+  const prevReconnectAttempts =
+    options.internalReconnect && rt ? Number(rt.reconnectAttempts || 0) : 0;
+  const prevRestartAttempts =
+    options.internalReconnect && rt ? Number(rt.restartAttempts || 0) : 0;
 
   if (rt) {
     await closeRuntimeSocket(rt);
@@ -286,7 +306,8 @@ async function startOrAttachSession(sessionId, options = {}) {
     meta,
     sock: null,
     reconnectTimer: null,
-    reconnectAttempts: 0,
+    reconnectAttempts: prevReconnectAttempts,
+    restartAttempts: prevRestartAttempts,
     intentionallyStopped: false,
   };
   runtimes.set(cleanId, rt);
@@ -309,9 +330,13 @@ async function startOrAttachSession(sessionId, options = {}) {
   });
 
   rt.sock = sock;
-  sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('creds.update', async () => {
+    if (rt.sock !== sock) return;
+    await saveCreds();
+  });
 
   sock.ev.on('connection.update', async (update) => {
+    if (rt.sock !== sock) return;
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
@@ -344,6 +369,7 @@ async function startOrAttachSession(sessionId, options = {}) {
       rt.qrDataUrl = null;
       rt.qrText = null;
       rt.reconnectAttempts = 0;
+      rt.restartAttempts = 0;
       rt.lastError = null;
       const rawUserJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
       rt.jid = rawUserJid;
@@ -366,24 +392,39 @@ async function startOrAttachSession(sessionId, options = {}) {
     if (connection === 'close') {
       const boomErr = lastDisconnect?.error ? new Boom(lastDisconnect.error) : null;
       const statusCode = boomErr?.output?.statusCode;
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
+      const transition = computeCloseTransition({
+        statusCode,
+        message: boomErr?.message,
+        reconnectAttempts: rt.reconnectAttempts,
+        restartAttempts: rt.restartAttempts,
+      });
 
       console.warn(
-        `[wa-bridge] Closed session=${cleanId} statusCode=${statusCode} loggedOut=${loggedOut} intentionallyStopped=${rt.intentionallyStopped}`
+        `[wa-bridge] Closed session=${cleanId} statusCode=${statusCode} action=${transition.action} intentionallyStopped=${rt.intentionallyStopped}`
       );
+
+      // Detach old socket so stale events never overwrite the reconnected socket.
+      try {
+        sock.ev.removeAllListeners();
+      } catch {
+        // Ignore cleanup failure
+      }
+      rt.sock = null;
 
       if (rt.intentionallyStopped) {
         rt.status = 'disconnected';
         return;
       }
 
-      if (loggedOut) {
-        rt.status = 'disconnected';
+      if (transition.action === 'logout') {
+        rt.status = transition.status;
         rt.qrDataUrl = null;
         rt.qrText = null;
         rt.phoneNumber = null;
         rt.jid = null;
-        rt.lastError = 'Logged out from phone Linked Devices';
+        rt.lastError = transition.lastError;
+        rt.reconnectAttempts = 0;
+        rt.restartAttempts = 0;
         // Wipe auth creds so next scan issues a fresh QR cleanly
         const files = await fs.readdir(dir).catch(() => []);
         for (const f of files) {
@@ -400,19 +441,29 @@ async function startOrAttachSession(sessionId, options = {}) {
         return;
       }
 
-      rt.status = 'connecting';
-      rt.lastError = boomErr?.message || `Connection closed (${statusCode || 'unknown'})`;
-      rt.reconnectAttempts += 1;
-      const delayMs = Math.min(2000 * rt.reconnectAttempts, 20_000);
+      rt.status = transition.status;
+      rt.qrDataUrl = null;
+      rt.qrText = null;
+      rt.lastError = transition.lastError;
+      rt.reconnectAttempts = transition.reconnectAttempts;
+      rt.restartAttempts = transition.restartAttempts;
+
+      if (rt.reconnectTimer) clearTimeout(rt.reconnectTimer);
       rt.reconnectTimer = setTimeout(() => {
+        rt.reconnectTimer = null;
         if (!rt.intentionallyStopped) {
-          void startOrAttachSession(cleanId, { ...rt.meta, forceRestart: false });
+          void startOrAttachSession(cleanId, {
+            ...rt.meta,
+            forceRestart: false,
+            internalReconnect: true,
+          });
         }
-      }, delayMs);
+      }, transition.delayMs);
     }
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (rt.sock !== sock) return;
     if (type !== 'notify' || !Array.isArray(messages)) return;
 
     for (const m of messages) {
@@ -533,18 +584,21 @@ app.post('/sessions/start', requireBridgeAuth, async (req, res) => {
       forceRestart: Boolean(req.body?.forceRestart),
     });
 
-    // Wait briefly (up to 3.5s) if still connecting so the first QR arrives immediately!
-    const deadline = Date.now() + 3500;
-    while (
-      Date.now() < deadline &&
-      rt.status === 'connecting' &&
-      !rt.qrDataUrl &&
-      !rt.intentionallyStopped
-    ) {
+    // Wait briefly (up to 4.5s) if connecting/restarting so QR or open status arrives immediately!
+    const deadline = Date.now() + 4500;
+    while (Date.now() < deadline) {
+      const current = runtimes.get(cleanId) || rt;
+      if (
+        current.status !== 'connecting' ||
+        current.qrDataUrl ||
+        current.intentionallyStopped
+      ) {
+        break;
+      }
       await new Promise((r) => setTimeout(r, 250));
     }
 
-    res.json(serializeRuntime(rt));
+    res.json(serializeRuntime(runtimes.get(cleanId) || rt));
   } catch (err) {
     console.error('[wa-bridge] POST /sessions/start failed:', err);
     res.status(500).json({ error: err?.message || 'Failed to start QR session' });

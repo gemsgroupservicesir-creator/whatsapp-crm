@@ -6,7 +6,8 @@
   "description": "Persistent Multi-Device WhatsApp Web QR gateway for multi-agent CRM workspaces",
   "scripts": {
     "start": "node src/index.mjs",
-    "tunnel": "node start-mac-tunnel.mjs"
+    "tunnel": "node start-mac-tunnel.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
