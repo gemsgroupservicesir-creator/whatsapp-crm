@@ -109,7 +109,12 @@ export async function GET(request: Request) {
       });
     }
 
-    const health = await checkBridgeHealth(cfg);
+    const sessionId = stored.sessionId || makeAgentSessionId(accountId, userId);
+    const [health, live] = await Promise.all([
+      checkBridgeHealth(cfg),
+      getBridgeSessionStatus(cfg, sessionId).catch(() => null),
+    ]);
+
     if (!health.online) {
       return NextResponse.json({
         bridgeConfigured: true,
@@ -120,9 +125,6 @@ export async function GET(request: Request) {
         ...(teamSessions ? { teamSessions } : {}),
       });
     }
-
-    const sessionId = stored.sessionId || makeAgentSessionId(accountId, userId);
-    const live = await getBridgeSessionStatus(cfg, sessionId).catch(() => null);
 
     let currentSession = stored;
     if (live) {
@@ -205,18 +207,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const health = await checkBridgeHealth(cfg);
-    if (!health.online) {
-      return NextResponse.json(
-        {
-          error:
-            health.error ||
-            'WhatsApp QR Bridge server is offline. Make sure wa-bridge is running.',
-        },
-        { status: 502 }
-      );
-    }
-
     const { data: profile } = await admin
       .from('profiles')
       .select('full_name, email')
@@ -224,14 +214,26 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     const sessionId = makeAgentSessionId(accountId, userId);
-    const live = await startBridgeSession(cfg, {
-      sessionId,
-      webhookUrl: resolveWebhookUrl(request),
-      accountId,
-      userId,
-      agentName: profile?.full_name || profile?.email || 'Agent',
-      forceRestart: Boolean(body?.forceRestart),
-    });
+    let live;
+    try {
+      live = await startBridgeSession(cfg, {
+        sessionId,
+        webhookUrl: resolveWebhookUrl(request),
+        accountId,
+        userId,
+        agentName: profile?.full_name || profile?.email || 'Agent',
+        forceRestart: Boolean(body?.forceRestart),
+      });
+    } catch (bridgeErr) {
+      const msg =
+        bridgeErr instanceof Error
+          ? bridgeErr.message
+          : 'WhatsApp QR Bridge is unreachable right now';
+      return NextResponse.json(
+        { error: `WhatsApp QR Bridge error: ${msg}` },
+        { status: 502 }
+      );
+    }
 
     const saved = await saveAgentQrSession(admin, accountId, userId, {
       status: live.status,

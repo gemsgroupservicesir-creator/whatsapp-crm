@@ -25,26 +25,31 @@ function makeAdminMock() {
   const encryptedApiKey = encrypt(API_KEY);
   return {
     from: vi.fn((table: string) => {
-      let mode: 'select' | 'insert' | 'update' = 'select';
+      let mode: 'select' | 'insert' | 'update' | 'delete' = 'select';
       let payload: Record<string, unknown> = {};
       const filters: Record<string, unknown> = {};
       let usedIn = false;
+      let orderedList = false;
 
       const resolveQuery = async () => {
         if (table === 'custom_fields') {
           if (mode === 'select' && filters.field_name === '__wa_bridge_config__') {
-            return {
-              data: {
-                id: 'cf-bridge',
-                field_options: {
-                  bridgeUrl: 'https://bridge.test',
-                  encryptedApiKey,
-                  provider: 'baileys-bridge',
-                  defaultChannel: 'agent_qr',
-                },
+            const row = {
+              id: 'cf-bridge',
+              field_options: {
+                bridgeUrl: 'https://bridge.test',
+                encryptedApiKey,
+                provider: 'baileys-bridge',
+                defaultChannel: 'agent_qr',
               },
+            };
+            return {
+              data: orderedList ? [row] : row,
               error: null,
             };
+          }
+          if (mode === 'select' && orderedList) {
+            return { data: [], error: null };
           }
           if (mode === 'update') {
             updates.custom_fields.push(payload);
@@ -111,8 +116,14 @@ function makeAdminMock() {
         return b;
       });
       b.or = vi.fn(chain);
-      b.order = vi.fn(chain);
-      b.limit = vi.fn(chain);
+      b.order = vi.fn(() => {
+        orderedList = true;
+        return b;
+      });
+      b.limit = vi.fn(() => {
+        orderedList = true;
+        return b;
+      });
       b.insert = vi.fn((p: Record<string, unknown>) => {
         mode = 'insert';
         payload = p;
@@ -123,8 +134,18 @@ function makeAdminMock() {
         payload = p;
         return b;
       });
-      b.single = vi.fn(resolveQuery);
-      b.maybeSingle = vi.fn(resolveQuery);
+      b.delete = vi.fn(() => {
+        mode = 'delete';
+        return b;
+      });
+      b.single = vi.fn(() => {
+        orderedList = false;
+        return resolveQuery();
+      });
+      b.maybeSingle = vi.fn(() => {
+        orderedList = false;
+        return resolveQuery();
+      });
       b.then = (resolve: (v: unknown) => unknown) => resolveQuery().then(resolve);
       return b;
     }),

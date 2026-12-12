@@ -23,16 +23,23 @@ function createMemorySupabase(seed: {
 
   const makeBuilder = (table: string) => {
     const filters: Record<string, unknown> = {};
+    let inFilter: { col: string; vals: unknown[] } | null = null;
     let mode: 'select' | 'insert' | 'update' | 'delete' = 'select';
     let payload: Record<string, unknown> = {};
+    let orderedList = false;
 
     const resolveQuery = async () => {
       if (table === 'custom_fields') {
         if (mode === 'select') {
-          const hit = customFields.find((r) =>
-            Object.entries(filters).every(([k, v]) => r[k] === v)
-          );
-          return { data: hit ?? null, error: null };
+          const matches = customFields
+            .filter((r) =>
+              Object.entries(filters).every(([k, v]) => r[k] === v)
+            )
+            .slice()
+            .reverse();
+          return orderedList
+            ? { data: matches, error: null }
+            : { data: matches[0] ?? null, error: null };
         }
         if (mode === 'insert') {
           const row = { id: `cf-${customFields.length + 1}`, ...payload };
@@ -43,6 +50,19 @@ function createMemorySupabase(seed: {
           for (const row of customFields) {
             if (Object.entries(filters).every(([k, v]) => row[k] === v)) {
               Object.assign(row, payload);
+            }
+          }
+          return { data: null, error: null };
+        }
+        if (mode === 'delete') {
+          for (let idx = customFields.length - 1; idx >= 0; idx--) {
+            const row = customFields[idx];
+            const matchesFilters = Object.entries(filters).every(([k, v]) => row[k] === v);
+            const matchesIn = inFilter
+              ? inFilter.vals.includes(row[inFilter.col])
+              : true;
+            if (matchesFilters && matchesIn) {
+              customFields.splice(idx, 1);
             }
           }
           return { data: null, error: null };
@@ -80,6 +100,18 @@ function createMemorySupabase(seed: {
       filters[col] = val;
       return b;
     });
+    b.in = vi.fn((col: string, vals: unknown[]) => {
+      inFilter = { col, vals };
+      return b;
+    });
+    b.order = vi.fn(() => {
+      orderedList = true;
+      return b;
+    });
+    b.limit = vi.fn(() => {
+      orderedList = true;
+      return b;
+    });
     b.like = vi.fn(chain);
     b.insert = vi.fn((p: Record<string, unknown>) => {
       mode = 'insert';
@@ -95,8 +127,14 @@ function createMemorySupabase(seed: {
       mode = 'delete';
       return b;
     });
-    b.single = vi.fn(resolveQuery);
-    b.maybeSingle = vi.fn(resolveQuery);
+    b.single = vi.fn(() => {
+      orderedList = false;
+      return resolveQuery();
+    });
+    b.maybeSingle = vi.fn(() => {
+      orderedList = false;
+      return resolveQuery();
+    });
     b.then = (resolve: (v: unknown) => unknown) => resolveQuery().then(resolve);
     return b;
   };
@@ -245,5 +283,56 @@ describe('agent-qr helpers & transport', () => {
     });
     expect(mem.flowUpdates).toHaveLength(1);
     expect(BRIDGE_CONFIG_FIELD).toBe('__wa_bridge_config__');
+  });
+
+  it('recovers and self-heals duplicate agent session rows in custom_fields without PGRST116 errors', async () => {
+    const accountId = '1f6396c6-b208-4652-af3d-9858eaebc2b9';
+    const userId = '9442de53-334b-48e3-97a9-83ed74231bd6';
+    const fieldName = `__wa_agent_session_${userId}__`;
+    const { loadAgentQrSession, saveAgentQrSession } = await import('@/lib/whatsapp/agent-qr');
+
+    const mem = createMemorySupabase({
+      customFields: [
+        {
+          id: 'cf-old',
+          account_id: accountId,
+          user_id: userId,
+          field_name: fieldName,
+          field_type: 'json',
+          field_options: {
+            userId,
+            accountId,
+            sessionId: makeAgentSessionId(accountId, userId),
+            status: 'disconnected',
+            preferredChannel: 'agent_qr',
+          },
+        },
+        {
+          id: 'cf-new',
+          account_id: accountId,
+          user_id: userId,
+          field_name: fieldName,
+          field_type: 'json',
+          field_options: {
+            userId,
+            accountId,
+            sessionId: makeAgentSessionId(accountId, userId),
+            status: 'qr_ready',
+            preferredChannel: 'agent_qr',
+          },
+        },
+      ],
+    });
+
+    const loaded = await loadAgentQrSession(mem.db, accountId, userId);
+    expect(loaded?.status).toBe('qr_ready');
+
+    const updated = await saveAgentQrSession(mem.db, accountId, userId, {
+      status: 'connected',
+      phoneNumber: '+919876543210',
+    });
+    expect(updated.status).toBe('connected');
+    expect(mem.customFields).toHaveLength(1);
+    expect(mem.customFields[0].id).toBe('cf-new');
   });
 });

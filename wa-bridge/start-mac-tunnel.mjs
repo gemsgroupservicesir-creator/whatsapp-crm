@@ -162,36 +162,50 @@ async function main() {
       .then(() => '/opt/homebrew/bin/cloudflared')
       .catch(() => 'cloudflared'));
 
-  console.log(`[tunnel] Launching ${cfBin} quick tunnel...`);
-  const cfProc = spawn(
-    cfBin,
-    ['tunnel', '--url', `http://127.0.0.1:${port}`, '--no-autoupdate'],
-    {
-      cwd: ROOT_DIR,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }
-  );
+  let cfProc = null;
+  let shuttingDown = false;
 
-  let synced = false;
-  const handleCfOutput = async (chunk) => {
-    const str = chunk.toString('utf8');
-    process.stdout.write(str);
-    const match = str.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-    if (match && !synced) {
-      synced = true;
-      const publicUrl = match[0];
-      console.log(`\n[tunnel] Live HTTPS Bridge URL: ${publicUrl}`);
-      await syncBridgeUrlToSupabase(repoEnv, publicUrl, apiKey);
-      console.log('[tunnel] Agents can now scan their WhatsApp QR in CRM Inbox!\n');
-    }
+  const launchTunnel = () => {
+    if (shuttingDown) return;
+    console.log(`[tunnel] Launching ${cfBin} quick tunnel (http2)...`);
+    cfProc = spawn(
+      cfBin,
+      ['tunnel', '--url', `http://127.0.0.1:${port}`, '--protocol', 'http2', '--no-autoupdate'],
+      {
+        cwd: ROOT_DIR,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+
+    let syncedForProcess = false;
+    const handleCfOutput = async (chunk) => {
+      const str = chunk.toString('utf8');
+      process.stdout.write(str);
+      const match = str.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      if (match && !syncedForProcess) {
+        syncedForProcess = true;
+        const publicUrl = match[0];
+        console.log(`\n[tunnel] Live HTTPS Bridge URL: ${publicUrl}`);
+        await syncBridgeUrlToSupabase(repoEnv, publicUrl, apiKey);
+        console.log('[tunnel] Agents can now scan their WhatsApp QR in CRM Inbox!\n');
+      }
+    };
+
+    cfProc.stdout.on('data', (d) => void handleCfOutput(d));
+    cfProc.stderr.on('data', (d) => void handleCfOutput(d));
+    cfProc.on('exit', (code) => {
+      if (shuttingDown) return;
+      console.warn(`[tunnel] cloudflared exited (${code}); restarting in 3s...`);
+      setTimeout(launchTunnel, 3000);
+    });
   };
 
-  cfProc.stdout.on('data', (d) => void handleCfOutput(d));
-  cfProc.stderr.on('data', (d) => void handleCfOutput(d));
+  launchTunnel();
 
   const shutdown = () => {
+    shuttingDown = true;
     try {
-      cfProc.kill('SIGTERM');
+      cfProc?.kill('SIGTERM');
     } catch {
       // ignore
     }

@@ -316,20 +316,24 @@ async function startOrAttachSession(sessionId, options = {}) {
 
     if (qr) {
       try {
+        const isFirstQr = rt.qrText !== qr;
         rt.qrText = qr;
         rt.qrDataUrl = await QRCode.toDataURL(qr, {
           width: 320,
           margin: 2,
           color: { dark: '#0f172a', light: '#ffffff' },
         });
+        const prevStatus = rt.status;
         rt.status = 'qr_ready';
         rt.lastQrAt = new Date().toISOString();
         rt.lastError = null;
-        await postWebhook(rt.meta.webhookUrl, {
-          event: 'session.status',
-          sessionId: cleanId,
-          status: 'qr_ready',
-        });
+        if (prevStatus !== 'qr_ready' && isFirstQr) {
+          await postWebhook(rt.meta.webhookUrl, {
+            event: 'session.status',
+            sessionId: cleanId,
+            status: 'qr_ready',
+          });
+        }
       } catch (qrErr) {
         rt.lastError = qrErr?.message || 'QR encoding failed';
       }

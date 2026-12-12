@@ -141,6 +141,28 @@ export function timingSafeSecretEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+async function selectCustomFieldRows(
+  admin: SupabaseClient,
+  accountId: string,
+  fieldName: string
+): Promise<Array<{ id?: string; field_options: unknown }>> {
+  const { data, error } = await admin
+    .from('custom_fields')
+    .select('id, field_options, created_at')
+    .eq('account_id', accountId)
+    .eq('field_name', fieldName)
+    .order('created_at', { ascending: false })
+    .limit(20);
+
+  if (error) {
+    throw new Error(`Database lookup error (${fieldName}): ${error.message}`);
+  }
+
+  return Array.isArray(data)
+    ? (data as Array<{ id?: string; field_options: unknown }>)
+    : [];
+}
+
 async function upsertCustomFieldJson(
   admin: SupabaseClient,
   accountId: string,
@@ -148,24 +170,24 @@ async function upsertCustomFieldJson(
   fieldName: string,
   payload: unknown
 ): Promise<void> {
-  const { data: existing, error: selErr } = await admin
-    .from('custom_fields')
-    .select('id')
-    .eq('account_id', accountId)
-    .eq('field_name', fieldName)
-    .maybeSingle();
+  const existingRows = await selectCustomFieldRows(admin, accountId, fieldName);
 
-  if (selErr) {
-    throw new Error(`Database lookup error (${fieldName}): ${selErr.message}`);
-  }
-
-  if (existing?.id) {
+  if (existingRows.length > 0 && existingRows[0]?.id) {
     const { error: updErr } = await admin
       .from('custom_fields')
       .update({ field_options: payload })
-      .eq('id', existing.id);
+      .eq('id', existingRows[0].id);
     if (updErr) {
       throw new Error(`Database update error (${fieldName}): ${updErr.message}`);
+    }
+
+    // Best-effort cleanup if concurrent initial writes ever left duplicate rows
+    const duplicateIds = existingRows
+      .slice(1)
+      .map((r) => r.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (duplicateIds.length > 0) {
+      await admin.from('custom_fields').delete().in('id', duplicateIds);
     }
     return;
   }
@@ -188,18 +210,14 @@ export async function loadBridgeConfig(
   accountId: string
 ): Promise<BridgeConfig | null> {
   try {
-    const { data, error } = await admin
-      .from('custom_fields')
-      .select('field_options')
-      .eq('account_id', accountId)
-      .eq('field_name', BRIDGE_CONFIG_FIELD)
-      .maybeSingle();
+    const rows = await selectCustomFieldRows(admin, accountId, BRIDGE_CONFIG_FIELD);
+    const first = rows[0];
 
-    if (error || !data?.field_options || typeof data.field_options !== 'object') {
+    if (!first?.field_options || typeof first.field_options !== 'object') {
       return null;
     }
 
-    const raw = data.field_options as Partial<StoredBridgeConfig>;
+    const raw = first.field_options as Partial<StoredBridgeConfig>;
     if (!raw.bridgeUrl || !raw.encryptedApiKey) {
       return null;
     }
@@ -310,18 +328,18 @@ export async function loadAgentQrSession(
   userId: string
 ): Promise<AgentQrSessionRecord | null> {
   try {
-    const { data, error } = await admin
-      .from('custom_fields')
-      .select('field_options')
-      .eq('account_id', accountId)
-      .eq('field_name', agentSessionFieldName(userId))
-      .maybeSingle();
+    const rows = await selectCustomFieldRows(
+      admin,
+      accountId,
+      agentSessionFieldName(userId)
+    );
+    const first = rows[0];
 
-    if (error || !data?.field_options || typeof data.field_options !== 'object') {
+    if (!first?.field_options || typeof first.field_options !== 'object') {
       return null;
     }
 
-    const raw = data.field_options as Partial<AgentQrSessionRecord>;
+    const raw = first.field_options as Partial<AgentQrSessionRecord>;
     return {
       ...defaultAgentSessionRecord(accountId, userId),
       ...raw,
@@ -369,17 +387,21 @@ export async function listAccountAgentQrSessions(
 ): Promise<AgentQrSessionRecord[]> {
   const { data, error } = await admin
     .from('custom_fields')
-    .select('user_id, field_name, field_options')
+    .select('user_id, field_name, field_options, created_at')
     .eq('account_id', accountId)
-    .like('field_name', `${AGENT_QR_FIELD_PREFIX}%`);
+    .like('field_name', `${AGENT_QR_FIELD_PREFIX}%`)
+    .order('created_at', { ascending: false });
 
   if (error || !data) return [];
 
+  const seenUsers = new Set<string>();
   const sessions: AgentQrSessionRecord[] = [];
   for (const row of data) {
     const opts = row.field_options as Partial<AgentQrSessionRecord> | null;
     if (!opts) continue;
     const uid = opts.userId || row.user_id;
+    if (seenUsers.has(uid)) continue;
+    seenUsers.add(uid);
     sessions.push({
       ...defaultAgentSessionRecord(accountId, uid),
       ...opts,
