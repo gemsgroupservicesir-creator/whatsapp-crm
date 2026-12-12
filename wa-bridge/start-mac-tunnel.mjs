@@ -181,7 +181,7 @@ async function main() {
     const handleCfOutput = async (chunk) => {
       const str = chunk.toString('utf8');
       process.stdout.write(str);
-      const match = str.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      const match = str.match(/https:\/\/(?!api\.trycloudflare\.com)[a-z0-9-]+\.trycloudflare\.com/i);
       if (match && !syncedForProcess) {
         syncedForProcess = true;
         const publicUrl = match[0];
