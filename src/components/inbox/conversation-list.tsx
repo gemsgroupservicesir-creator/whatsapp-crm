@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useAuth } from "@/hooks/use-auth";
 import {
   CONVERSATION_SELECT,
   matchesContactFilters,
@@ -10,7 +11,7 @@ import {
 import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
 import type { Conversation, ConversationStatus, Tag } from "@/types";
-import { Search, ChevronDown, X, QrCode, MessageSquarePlus, Smartphone } from "lucide-react";
+import { Search, ChevronDown, X, QrCode, MessageSquarePlus, Smartphone, Phone } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
@@ -64,17 +65,23 @@ export function ConversationList({
   agentQrPhone = null,
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
-  
-  const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => [
-    { label: t("filterAll"), value: "all" },
-    { label: t("filterUnread"), value: "unread" },
-    { label: t("filterWaiting"), value: "waiting" },
-    { label: t("filterUnassigned"), value: "unassigned" },
-    { label: t("filterExpiring"), value: "expiring" },
-    { label: t("filterOpen"), value: "open" },
-    { label: t("filterPending"), value: "pending" },
-    { label: t("filterClosed"), value: "closed" },
-  ], [t]);
+  const { user, accountRole } = useAuth();
+  const isAgentOnly = accountRole === "agent";
+  const currentUserId = user?.id ?? null;
+
+  const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => {
+    const opts: { label: string; value: InboxFilter }[] = [
+      { label: t("filterAll"), value: "all" },
+      { label: t("filterUnread"), value: "unread" },
+      { label: t("filterWaiting"), value: "waiting" },
+      { label: t("filterUnassigned"), value: "unassigned" },
+      { label: t("filterExpiring"), value: "expiring" },
+      { label: t("filterOpen"), value: "open" },
+      { label: t("filterPending"), value: "pending" },
+      { label: t("filterClosed"), value: "closed" },
+    ];
+    return isAgentOnly ? opts.filter((o) => o.value !== "unassigned") : opts;
+  }, [t, isAgentOnly]);
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<InboxFilter>(initialFilter);
@@ -180,6 +187,12 @@ export function ConversationList({
   const filtered = useMemo(() => {
     let result = applyInboxFilter(conversations, filter, now);
 
+    if (isAgentOnly && currentUserId) {
+      result = result.filter(
+        (c) => !c.assigned_agent_id || c.assigned_agent_id === currentUserId
+      );
+    }
+
     // Contact-based filters (tags via OR logic, exact company match).
     if (selectedTagIds.length > 0 || selectedCompany !== null) {
       result = result.filter((c) =>
@@ -192,16 +205,23 @@ export function ConversationList({
 
     if (search.trim()) {
       const q = search.toLowerCase();
+      const qDigits = q.replace(/\D/g, "");
       result = result.filter((c) => {
         const name = c.contact?.name?.toLowerCase() ?? "";
         const phone = c.contact?.phone?.toLowerCase() ?? "";
+        const phoneDigits = phone.replace(/\D/g, "");
         const lastMsg = c.last_message_text?.toLowerCase() ?? "";
-        return name.includes(q) || phone.includes(q) || lastMsg.includes(q);
+        return (
+          name.includes(q) ||
+          phone.includes(q) ||
+          (qDigits.length >= 3 && phoneDigits.includes(qDigits)) ||
+          lastMsg.includes(q)
+        );
       });
     }
 
     return result;
-  }, [conversations, filter, now, search, selectedTagIds, selectedCompany]);
+  }, [conversations, filter, isAgentOnly, currentUserId, now, search, selectedTagIds, selectedCompany]);
 
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
@@ -543,6 +563,12 @@ function ConversationItem({
           </span>
           <span className="shrink-0 text-[10px] text-muted-foreground">{timeAgo}</span>
         </div>
+        {contact?.phone && contact.name && contact.name !== contact.phone && (
+          <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-emerald-600 dark:text-emerald-400">
+            <Phone className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">{contact.phone}</span>
+          </p>
+        )}
         <div className="mt-0.5 flex items-center justify-between gap-2">
           <p className="truncate text-xs text-muted-foreground">
             {conversation.last_message_text || t("noMessagesYet")}

@@ -2,7 +2,13 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { createClient as createAdminClient } from '@supabase/supabase-js';
 import { toErrorResponse } from '@/lib/auth/account';
-import { fetchLeadFromMetaGraphApi, processIncomingLead, syncAllLeadsToPipeline, applyLeadAssignmentRules } from '@/lib/leads/meta-leads';
+import {
+  fetchLeadFromMetaGraphApi,
+  processIncomingLead,
+  syncAllLeadsToPipeline,
+  applyLeadAssignmentRules,
+  ensureLeadConversationForAgent,
+} from '@/lib/leads/meta-leads';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { parseLeadNotes, serializeLeadNotes, type LeadNote } from '@/lib/leads/notes';
 import { sendLeadFollowUpEmail } from '@/lib/email/follow-up';
@@ -170,7 +176,7 @@ export async function GET(request: Request) {
 
     const ruleCampaigns = (campaignRules || []).map((r) => r.match_value).filter(Boolean);
     const campaigns = Array.from(
-      new Set([...all.map((l) => l.campaign_name).filter(Boolean), ...ruleCampaigns])
+      new Set([...visibleLeadsForMeta.map((l) => l.campaign_name).filter(Boolean), ...ruleCampaigns])
     ).sort();
     const visibleAgents = isAgent ? agents.filter((a) => a.userId === user.id) : agents;
 
@@ -401,12 +407,16 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: updateError?.message || 'Lead not found' }, { status: 404 });
     }
 
-    // Sync conversation assignment if assigned_to changed
-    if ('assigned_to' in body && updatedLead.conversation_id) {
-      await admin
-        .from('conversations')
-        .update({ assigned_agent_id: body.assigned_to || null })
-        .eq('id', updatedLead.conversation_id);
+    // Sync contact + conversation creation & assignment whenever assigned_to changed
+    if ('assigned_to' in body) {
+      const synced = await ensureLeadConversationForAgent(
+        admin,
+        profile.account_id,
+        updatedLead,
+        body.assigned_to || null,
+      );
+      if (synced.contactId) updatedLead.contact_id = synced.contactId;
+      if (synced.conversationId) updatedLead.conversation_id = synced.conversationId;
     }
 
     // Sync deal title & assignee if updated

@@ -31,6 +31,7 @@ import {
   QrCode,
   Smartphone,
   Wifi,
+  Phone,
 } from "lucide-react";
 import { format, isToday, isYesterday, differenceInHours } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
@@ -202,19 +203,24 @@ export function MessageThread({
   onOpenNewChat,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
+  const { user, accountRole } = useAuth();
+  const isAgentOnly = accountRole === "agent";
+  const canAssignThreads = !accountRole || accountRole === "owner" || accountRole === "admin";
   const [senderModeOverride, setSenderModeOverride] =
     useState<AgentQrChannel | null>(null);
   const agentQrConnected = agentSession?.session?.status === "connected";
+  const bridgeConfigured = Boolean(agentSession?.bridgeConfigured);
   const preferredAgentChannel: AgentQrChannel =
     agentSession?.session?.preferredChannel ?? "agent_qr";
   const activeSenderMode: AgentQrChannel = agentQrConnected
-    ? (senderModeOverride ?? preferredAgentChannel)
-    : "cloud_api";
+    ? (senderModeOverride ?? (isAgentOnly ? "agent_qr" : preferredAgentChannel))
+    : isAgentOnly && bridgeConfigured
+      ? (senderModeOverride ?? "agent_qr")
+      : "cloud_api";
   const locale = useLocale();
   const tTimer = useTranslations("Inbox.sessionTimer");
   const tQuote = useTranslations("Inbox.replyQuote");
 
-  const { user } = useAuth();
   const { getPresence, getRow, now } = usePresence();
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1081,8 +1087,9 @@ export function MessageThread({
           </div>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-foreground">{displayName}</h2>
-            <p className="truncate text-xs text-muted-foreground">
-              {contactHandle(contact)}
+            <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+              <Phone className="h-3 w-3 shrink-0 text-emerald-500" />
+              <span className="truncate">{contact.phone || contactHandle(contact)}</span>
             </p>
           </div>
           {/* Session timer badge — hidden when actively replying via agent's scanned WhatsApp. */}
@@ -1163,9 +1170,9 @@ export function MessageThread({
               <button
                 type="button"
                 onClick={onOpenAgentQr}
-                className="ml-1 hidden items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:inline-flex"
+                className="ml-1 inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
               >
-                <QrCode className="h-3 w-3 text-primary" />
+                <QrCode className="h-3 w-3 text-amber-400" />
                 <span>Scan My WhatsApp</span>
               </button>
             )
@@ -1247,70 +1254,80 @@ export function MessageThread({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Assign dropdown */}
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              className={cn(
-                "inline-flex items-center justify-center h-7 gap-1 px-2 text-xs rounded-md hover:bg-muted",
-                assignedAgentId ? "text-primary" : "text-muted-foreground"
-              )}
-            >
-              <UserPlus className="h-3 w-3" />
-              <span className="hidden sm:inline">{assignLabel}</span>
-              <ChevronDown className="h-3 w-3" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="border-border bg-popover"
-            >
-              {profiles.length === 0 ? (
-                <DropdownMenuItem disabled className="text-sm text-muted-foreground">
-                  {t("noTeammates")}
-                </DropdownMenuItem>
-              ) : (
-                profiles.map((p) => {
-                  const isSelected = p.user_id === assignedAgentId;
-                  const presence = getPresence(p.user_id);
-                  return (
-                    <DropdownMenuItem
-                      key={p.id}
-                      onClick={() => handleAssignChange(p.user_id)}
-                      className={cn(
-                        "text-sm",
-                        isSelected ? "text-primary" : "text-popover-foreground"
-                      )}
-                    >
-                      <PresenceDot
-                        status={presence}
-                        label={presenceLabel(
-                          presence,
-                          getRow(p.user_id)?.last_seen_at ?? null,
-                          now
-                        )}
-                        className="mr-2"
-                      />
-                      <span className="flex-1">
-                        {p.full_name}
-                        {p.user_id === user?.id ? t("me") : ""}
-                      </span>
-                      {isSelected && <Check className="ml-2 h-3 w-3" />}
-                    </DropdownMenuItem>
-                  );
-                })
-              )}
-              {assignedAgentId && (
-                <>
-                  <DropdownMenuSeparator className="bg-border" />
-                  <DropdownMenuItem
-                    onClick={() => handleAssignChange(null)}
-                    className="text-sm text-muted-foreground"
-                  >
-                    {t("unassign")}
+          {/* Assign dropdown (Admins/Owners) or read-only badge (Agents) */}
+          {canAssignThreads ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className={cn(
+                  "inline-flex items-center justify-center h-7 gap-1 px-2 text-xs rounded-md hover:bg-muted",
+                  assignedAgentId ? "text-primary" : "text-muted-foreground"
+                )}
+              >
+                <UserPlus className="h-3 w-3" />
+                <span className="hidden sm:inline">{assignLabel}</span>
+                <ChevronDown className="h-3 w-3" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="border-border bg-popover"
+              >
+                {profiles.length === 0 ? (
+                  <DropdownMenuItem disabled className="text-sm text-muted-foreground">
+                    {t("noTeammates")}
                   </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+                ) : (
+                  profiles.map((p) => {
+                    const isSelected = p.user_id === assignedAgentId;
+                    const presence = getPresence(p.user_id);
+                    return (
+                      <DropdownMenuItem
+                        key={p.id}
+                        onClick={() => handleAssignChange(p.user_id)}
+                        className={cn(
+                          "text-sm",
+                          isSelected ? "text-primary" : "text-popover-foreground"
+                        )}
+                      >
+                        <PresenceDot
+                          status={presence}
+                          label={presenceLabel(
+                            presence,
+                            getRow(p.user_id)?.last_seen_at ?? null,
+                            now
+                          )}
+                          className="mr-2"
+                        />
+                        <span className="flex-1">
+                          {p.full_name}
+                          {p.user_id === user?.id ? t("me") : ""}
+                        </span>
+                        {isSelected && <Check className="ml-2 h-3 w-3" />}
+                      </DropdownMenuItem>
+                    );
+                  })
+                )}
+                {assignedAgentId && (
+                  <>
+                    <DropdownMenuSeparator className="bg-border" />
+                    <DropdownMenuItem
+                      onClick={() => handleAssignChange(null)}
+                      className="text-sm text-muted-foreground"
+                    >
+                      {t("unassign")}
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Badge
+              variant="outline"
+              className="hidden h-7 gap-1 border-border px-2 text-[11px] font-normal text-muted-foreground sm:inline-flex"
+            >
+              <UserPlus className="h-3 w-3 text-primary" />
+              <span>{assignedAgentId === user?.id ? t("assigned") : assignLabel}</span>
+            </Badge>
+          )}
         </div>
       </div>
 

@@ -7,6 +7,11 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 import { loadEmailConfig } from '@/lib/email/config';
 import { sendEmailWithResend, renderLeadWelcomeEmail } from '@/lib/email/resend';
 import { parseLeadNotes, serializeLeadNotes, type LeadNote } from '@/lib/leads/notes';
+import { isUniqueViolation } from '@/lib/contacts/dedupe';
+import {
+  loadAgentQrSession,
+  sendAgentQrMessageToConversation,
+} from '@/lib/whatsapp/agent-qr';
 import { getWorkspaceWhatsAppPhone } from '@/lib/whatsapp/wa-phone';
 import {
   findMatchingCounsellingPlaybook,
@@ -459,6 +464,115 @@ export async function matchLeadAssignmentRule(
 }
 
 /**
+ * Ensures a CRM lead has a matching contact + conversation row whose
+ * `assigned_agent_id` matches the allocated counselor (`assignedToUserId`),
+ * even when Cloud API is not configured or no welcome message was sent yet.
+ */
+export async function ensureLeadConversationForAgent(
+  admin: SupabaseClient,
+  accountId: string,
+  lead: {
+    id: string;
+    full_name?: string | null;
+    phone?: string | null;
+    email?: string | null;
+    contact_id?: string | null;
+    conversation_id?: string | null;
+  },
+  assignedToUserId: string | null,
+): Promise<{ contactId: string | null; conversationId: string | null }> {
+  let contactId = lead.contact_id ?? null;
+  let conversationId = lead.conversation_id ?? null;
+
+  if (!contactId && lead.phone && lead.phone !== 'Pending Token') {
+    const rawPhone = lead.phone.startsWith('+')
+      ? lead.phone
+      : `+${lead.phone.replace(/\D/g, '')}`;
+    const digits = parseInternationalPhone(rawPhone);
+    if (digits) {
+      const formattedPhone = `+${digits}`;
+      const creatorUserId =
+        assignedToUserId || (await resolveAuditUserId(admin, accountId).catch(() => null));
+      if (creatorUserId) {
+        const contactRes = await findOrCreateContact(admin, accountId, creatorUserId, {
+          phone: formattedPhone,
+          name: lead.full_name || formattedPhone,
+          email: lead.email || undefined,
+        });
+        contactId = contactRes.id;
+      }
+    }
+  }
+
+  if (!conversationId && contactId) {
+    const findExistingConv = async () => {
+      const { data } = await admin
+        .from('conversations')
+        .select('id')
+        .eq('account_id', accountId)
+        .eq('contact_id', contactId!)
+        .maybeSingle();
+      return data?.id ?? null;
+    };
+
+    conversationId = await findExistingConv();
+    if (!conversationId) {
+      const creatorUserId =
+        assignedToUserId || (await resolveAuditUserId(admin, accountId).catch(() => null));
+      if (creatorUserId) {
+        const { data: inserted, error: insErr } = await admin
+          .from('conversations')
+          .insert({
+            account_id: accountId,
+            user_id: creatorUserId,
+            contact_id: contactId,
+            status: 'open',
+            assigned_agent_id: assignedToUserId || null,
+            unread_count: 0,
+            ai_autoreply_disabled: false,
+          })
+          .select('id')
+          .single();
+
+        if (insErr && isUniqueViolation(insErr)) {
+          conversationId = await findExistingConv();
+        } else if (inserted?.id) {
+          conversationId = inserted.id;
+        }
+      }
+    }
+  }
+
+  if (conversationId) {
+    await admin
+      .from('conversations')
+      .update({
+        assigned_agent_id: assignedToUserId || null,
+        ai_autoreply_disabled: false,
+      })
+      .eq('id', conversationId)
+      .eq('account_id', accountId);
+  }
+
+  const leadPatch: Record<string, unknown> = {};
+  if (contactId && contactId !== lead.contact_id) {
+    leadPatch.contact_id = contactId;
+  }
+  if (conversationId && conversationId !== lead.conversation_id) {
+    leadPatch.conversation_id = conversationId;
+  }
+  if (Object.keys(leadPatch).length > 0) {
+    await admin
+      .from('meta_lead_logs')
+      .update(leadPatch)
+      .eq('id', lead.id)
+      .eq('account_id', accountId);
+  }
+
+  return { contactId, conversationId };
+}
+
+/**
  * Automatically applies active auto-assignment rules to leads in the workspace.
  * By default, only unassigned leads (assigned_to is null) are evaluated.
  * Updates meta_lead_logs, conversations, and pipeline deals.
@@ -536,26 +650,25 @@ export async function applyLeadAssignmentRules(
           })
           .eq('id', lead.id);
 
-        // 2. Update conversation: assign agent and ensure AI auto-reply is active for inbound replies
-        if (lead.conversation_id) {
-          await admin
-            .from('conversations')
-            .update({
-              assigned_agent_id: matchedRule.assign_to_user_id,
-              ai_autoreply_disabled: false,
-            })
-            .eq('id', lead.conversation_id);
-        }
+        // 2. Ensure contact + conversation are created, linked, and assigned to this counselor
+        const synced = await ensureLeadConversationForAgent(
+          admin,
+          accountId,
+          lead,
+          matchedRule.assign_to_user_id,
+        );
+        const syncedContactId = synced.contactId || lead.contact_id;
+        const syncedConversationId = synced.conversationId || lead.conversation_id;
 
         // 3. Update or create pipeline deal
-        if (lead.contact_id) {
+        if (syncedContactId) {
           const profileId = userToProfileMap.get(matchedRule.assign_to_user_id);
           if (profileId) {
             const { data: existingDeal } = await admin
               .from('deals')
               .select('id')
               .eq('account_id', accountId)
-              .eq('contact_id', lead.contact_id)
+              .eq('contact_id', syncedContactId)
               .maybeSingle();
 
             if (existingDeal) {
@@ -565,8 +678,8 @@ export async function applyLeadAssignmentRules(
                 .eq('id', existingDeal.id);
             } else {
               await syncLeadToPipelineDeal(admin, accountId, {
-                contactId: lead.contact_id,
-                conversationId: lead.conversation_id,
+                contactId: syncedContactId,
+                conversationId: syncedConversationId,
                 fullName: lead.full_name,
                 phone: lead.phone || '',
                 email: lead.email || undefined,
@@ -978,6 +1091,8 @@ export interface SendLeadWhatsAppOptions {
   templateLanguage?: string;
   templateParams?: string[];
   senderUserId?: string;
+  channel?: 'agent_qr' | 'cloud_api';
+  messageText?: string;
 }
 
 export interface SendLeadWhatsAppResult {
@@ -986,13 +1101,17 @@ export interface SendLeadWhatsAppResult {
   templateUsed?: string;
   phone?: string;
   cloudPhoneNumber?: string;
+  senderPhoneNumber?: string;
+  channel?: 'agent_qr' | 'cloud_api';
+  conversationId?: string;
   error?: string;
   updatedNotes?: LeadNote[];
 }
 
 /**
  * Manually sends or retries sending a WhatsApp welcome message to a lead
- * from the connected WhatsApp Cloud API number.
+ * from either the calling agent's scanned WhatsApp QR number (`agent_qr`)
+ * or the workspace WhatsApp Cloud API number (`cloud_api`).
  */
 export async function sendLeadWhatsAppMessage(
   options: SendLeadWhatsAppOptions
@@ -1005,6 +1124,8 @@ export async function sendLeadWhatsAppMessage(
     templateLanguage = 'en_US',
     templateParams,
     senderUserId,
+    channel = 'cloud_api',
+    messageText,
   } = options;
 
   try {
@@ -1028,30 +1149,121 @@ export async function sendLeadWhatsAppMessage(
     const sanitizedDigits = parseInternationalPhone(rawPhone);
     const formattedPhone = sanitizedDigits ? `+${sanitizedDigits}` : rawPhone;
 
-    // 2. Resolve or verify conversation
-    let conversationId = lead.conversation_id;
-    let contactId = lead.contact_id;
+    // 2. Resolve or verify conversation (works with or without Cloud API config)
+    let conversationId = lead.conversation_id as string | null;
+    if (!conversationId) {
+      const synced = await ensureLeadConversationForAgent(
+        admin,
+        accountId,
+        lead,
+        lead.assigned_to ?? senderUserId ?? null,
+      );
+      conversationId = synced.conversationId;
+      if (formattedPhone !== lead.phone) {
+        await admin
+          .from('meta_lead_logs')
+          .update({ phone: formattedPhone })
+          .eq('id', lead.id);
+      }
+    }
 
     if (!conversationId) {
-      const auditUserId = await resolveAuditUserId(admin, accountId);
-      const contact = await findOrCreateContact(admin, accountId, auditUserId, {
-        phone: formattedPhone,
-        name: lead.full_name || 'Lead',
-        email: lead.email || undefined,
-      });
-      contactId = contact.id;
+      return { success: false, error: 'Could not resolve conversation for lead phone number' };
+    }
 
-      const conv = await resolveConversationByPhone(admin, accountId, formattedPhone, lead.full_name);
-      conversationId = conv.conversationId;
+    const currentNotes = parseLeadNotes(lead.notes);
+    const now = new Date().toISOString();
 
-      await admin
-        .from('meta_lead_logs')
-        .update({
-          contact_id: contactId,
-          conversation_id: conversationId,
+    if (channel === 'agent_qr' && senderUserId) {
+      const qrSession = await loadAgentQrSession(admin, accountId, senderUserId).catch(
+        () => null,
+      );
+      const senderPhoneNumber = qrSession?.phoneNumber || 'Your Scanned WhatsApp';
+      const welcomeText =
+        messageText?.trim() ||
+        `Hi ${lead.full_name || 'there'}! Thanks for your inquiry${lead.college ? ` regarding ${lead.college}` : ''}${lead.course ? ` (${lead.course})` : ''}. How can I help you today?`;
+
+      try {
+        const res = await sendAgentQrMessageToConversation(
+          admin,
+          accountId,
+          senderUserId,
+          {
+            conversationId,
+            messageType: 'text',
+            contentText: welcomeText,
+            senderId: senderUserId,
+          },
+        );
+
+        await admin
+          .from('conversations')
+          .update({
+            ai_autoreply_disabled: false,
+            assigned_agent_id: lead.assigned_to ?? senderUserId,
+          })
+          .eq('id', conversationId);
+
+        const note: LeadNote = {
+          id: crypto.randomUUID(),
+          text: `💬 WhatsApp message sent from your WhatsApp (${senderPhoneNumber}) to ${formattedPhone}.`,
+          author_name: 'Agent WhatsApp',
+          author_type: 'counselor',
+          created_at: now,
+        };
+        const updatedNotes = [...currentNotes, note];
+
+        await admin
+          .from('meta_lead_logs')
+          .update({
+            whatsapp_sent: true,
+            ai_followup_status: 'sent',
+            error_message: null,
+            conversation_id: conversationId,
+            notes: serializeLeadNotes(updatedNotes),
+            updated_at: now,
+          })
+          .eq('id', lead.id);
+
+        return {
+          success: true,
+          whatsappMessageId: res.whatsappMessageId,
           phone: formattedPhone,
-        })
-        .eq('id', lead.id);
+          senderPhoneNumber,
+          channel: 'agent_qr',
+          conversationId,
+          updatedNotes,
+        };
+      } catch (qrErr: unknown) {
+        const errMsg = qrErr instanceof Error ? qrErr.message : String(qrErr);
+        const note: LeadNote = {
+          id: crypto.randomUUID(),
+          text: `⚠️ Agent WhatsApp send failed to ${formattedPhone}: ${errMsg}`,
+          author_name: 'Agent WhatsApp',
+          author_type: 'system',
+          created_at: now,
+        };
+        const updatedNotes = [...currentNotes, note];
+
+        await admin
+          .from('meta_lead_logs')
+          .update({
+            error_message: errMsg,
+            notes: serializeLeadNotes(updatedNotes),
+            updated_at: now,
+          })
+          .eq('id', lead.id);
+
+        return {
+          success: false,
+          error: errMsg,
+          phone: formattedPhone,
+          senderPhoneNumber,
+          channel: 'agent_qr',
+          conversationId,
+          updatedNotes,
+        };
+      }
     }
 
     // 3. Resolve Cloud API display phone
@@ -1095,9 +1307,6 @@ export async function sendLeadWhatsAppMessage(
       }
     }
 
-    const currentNotes = parseLeadNotes(lead.notes);
-    const now = new Date().toISOString();
-
     if (sentSuccess) {
       // Ensure AI auto-reply is active
       await admin
@@ -1131,6 +1340,9 @@ export async function sendLeadWhatsAppMessage(
         templateUsed: chosenTemplate,
         phone: formattedPhone,
         cloudPhoneNumber: cloudDisplayPhone,
+        senderPhoneNumber: cloudDisplayPhone,
+        channel: 'cloud_api',
+        conversationId,
         updatedNotes,
       };
     } else {
@@ -1159,6 +1371,9 @@ export async function sendLeadWhatsAppMessage(
         error: lastError,
         phone: formattedPhone,
         cloudPhoneNumber: cloudDisplayPhone,
+        senderPhoneNumber: cloudDisplayPhone,
+        channel: 'cloud_api',
+        conversationId,
         updatedNotes,
       };
     }

@@ -407,7 +407,18 @@ export async function POST(request: Request) {
     if (!msg.fromMe) {
       convPatch.unread_count = (conversation.unread_count || 0) + 1;
     }
+
+    const { data: matchingLead } = await admin
+      .from('meta_lead_logs')
+      .select('id, assigned_to, conversation_id')
+      .eq('account_id', accountId)
+      .eq('contact_id', contactRes.id)
+      .limit(1)
+      .maybeSingle();
+
     if (!conversation.assigned_agent_id) {
+      convPatch.assigned_agent_id = matchingLead?.assigned_to || agentUserId;
+    } else if (matchingLead?.assigned_to === agentUserId) {
       convPatch.assigned_agent_id = agentUserId;
     }
 
@@ -415,6 +426,13 @@ export async function POST(request: Request) {
       .from('conversations')
       .update(convPatch)
       .eq('id', conversation.id);
+
+    if (matchingLead && !matchingLead.conversation_id) {
+      await admin
+        .from('meta_lead_logs')
+        .update({ conversation_id: conversation.id })
+        .eq('id', matchingLead.id);
+    }
 
     return NextResponse.json({
       ok: true,

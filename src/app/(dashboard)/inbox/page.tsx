@@ -4,6 +4,7 @@ import { Suspense, useState, useCallback, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
+import { useAuth } from "@/hooks/use-auth";
 import {
   CONVERSATION_SELECT,
   normalizeConversation,
@@ -20,7 +21,6 @@ import {
 } from "@/components/whatsapp/agent-qr-connect-dialog";
 import { NewLeadChatDialog } from "@/components/inbox/new-lead-chat-dialog";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
 import { WifiOff, QrCode } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -54,11 +54,8 @@ function InboxPageInner() {
   const t = useTranslations("Inbox.page");
   const router = useRouter();
   const searchParams = useSearchParams();
-  /**
-   * `?c=<id>` deep-link support. Used when landing here from the
-   * dashboard's recent-conversations list so the right thread opens
-   * automatically instead of showing the empty center panel.
-   */
+  const { user, accountRole } = useAuth();
+  const isAgentOnly = accountRole === "agent";
   const deepLinkConvId = searchParams.get("c");
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -191,6 +188,9 @@ function InboxPageInner() {
       }
       if (!data) return;
       const fetched = normalizeConversation(data);
+      if (isAgentOnly && user?.id && fetched.assigned_agent_id && fetched.assigned_agent_id !== user.id) {
+        return;
+      }
       setConversations((prev) => {
         const existing = prev.find((c) => c.id === fetched.id);
         if (existing) {
@@ -210,7 +210,7 @@ function InboxPageInner() {
     } finally {
       hydratingConvIdsRef.current.delete(convId);
     }
-  }, []);
+  }, [isAgentOnly, user?.id]);
 
   // Check WhatsApp connection status on mount
   useEffect(() => {
@@ -324,6 +324,16 @@ function InboxPageInner() {
     }) => {
       const conv = event.new;
 
+      if (isAgentOnly && user?.id && conv.assigned_agent_id && conv.assigned_agent_id !== user.id) {
+        setConversations((prev) => prev.filter((c) => c.id !== conv.id));
+        if (activeConversation?.id === conv.id) {
+          setActiveConversation(null);
+          setActiveContact(null);
+          setMessages([]);
+        }
+        return;
+      }
+
       if (event.eventType === "INSERT") {
         // Prepend immediately for snappy UX so the new conv shows in the
         // list right away, then hydrate to fill in the `contact` join
@@ -374,7 +384,7 @@ function InboxPageInner() {
         }
       }
     },
-    [activeConversation, hydrateConversation]
+    [activeConversation, hydrateConversation, isAgentOnly, user?.id]
   );
 
   // Subscribe to realtime. The `isConnected` flag below feeds the

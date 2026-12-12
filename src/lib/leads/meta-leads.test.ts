@@ -1,6 +1,39 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { findMatchingLeadAssignmentRule, matchLeadAssignmentRule } from './meta-leads';
+
+const {
+  mockFindOrCreateContact,
+  mockResolveAuditUserId,
+  mockLoadAgentQrSession,
+  mockSendAgentQrMessageToConversation,
+} = vi.hoisted(() => ({
+  mockFindOrCreateContact: vi.fn(async () => ({ id: 'contact-lead-1', created: true })),
+  mockResolveAuditUserId: vi.fn(async () => 'owner-1'),
+  mockLoadAgentQrSession: vi.fn(async () => ({
+    phoneNumber: '919606098141',
+    status: 'connected',
+  })),
+  mockSendAgentQrMessageToConversation: vi.fn(async () => ({
+    whatsappMessageId: 'qr-wamid-1',
+  })),
+}));
+
+vi.mock('@/lib/api/v1/contacts', () => ({
+  findOrCreateContact: mockFindOrCreateContact,
+  resolveAuditUserId: mockResolveAuditUserId,
+}));
+
+vi.mock('@/lib/whatsapp/agent-qr', () => ({
+  loadAgentQrSession: mockLoadAgentQrSession,
+  sendAgentQrMessageToConversation: mockSendAgentQrMessageToConversation,
+}));
+
+import {
+  ensureLeadConversationForAgent,
+  findMatchingLeadAssignmentRule,
+  matchLeadAssignmentRule,
+  sendLeadWhatsAppMessage,
+} from './meta-leads';
 
 describe('Campaign Lead Assignment & AI matching', () => {
   it('matches a campaign rule by campaignName and extracts AI settings', async () => {
@@ -179,5 +212,152 @@ describe('Campaign Lead Assignment & AI matching', () => {
       formName: 'GEMS_NIT_Engineering_2027_28_Nepal',
     });
     expect(matchNIT?.assign_to_user_id).toBe('user-nit');
+  });
+});
+
+describe('Lead conversation sync & per-agent QR sending', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('creates/links contact and conversation with assigned_agent_id without requiring Cloud API', async () => {
+    const convInserts: Array<Record<string, unknown>> = [];
+    const convUpdates: Array<Record<string, unknown>> = [];
+    const leadUpdates: Array<Record<string, unknown>> = [];
+
+    const makeAdmin = () =>
+      ({
+        from: vi.fn((table: string) => {
+          let mode: 'select' | 'insert' | 'update' = 'select';
+          const b: Record<string, unknown> = {
+            select: vi.fn(() => b),
+            eq: vi.fn(() => b),
+            insert: vi.fn((payload: Record<string, unknown>) => {
+              mode = 'insert';
+              if (table === 'conversations') convInserts.push(payload);
+              return b;
+            }),
+            update: vi.fn((payload: Record<string, unknown>) => {
+              mode = 'update';
+              if (table === 'conversations') convUpdates.push(payload);
+              if (table === 'meta_lead_logs') leadUpdates.push(payload);
+              return b;
+            }),
+            maybeSingle: vi.fn(async () => ({ data: null, error: null })),
+            single: vi.fn(async () =>
+              table === 'conversations' && mode === 'insert'
+                ? { data: { id: 'conv-synced-1' }, error: null }
+                : { data: null, error: null },
+            ),
+            then: (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null }),
+          };
+          return b;
+        }),
+      }) as unknown as SupabaseClient;
+
+    const synced = await ensureLeadConversationForAgent(
+      makeAdmin(),
+      'acct-1',
+      {
+        id: 'lead-1',
+        full_name: 'Aarav Sharma',
+        phone: '+919876543210',
+        email: 'aarav@example.com',
+        contact_id: null,
+        conversation_id: null,
+      },
+      'agent-1',
+    );
+
+    expect(synced).toEqual({
+      contactId: 'contact-lead-1',
+      conversationId: 'conv-synced-1',
+    });
+    expect(mockFindOrCreateContact).toHaveBeenCalledWith(
+      expect.anything(),
+      'acct-1',
+      'agent-1',
+      expect.objectContaining({ phone: '+919876543210', name: 'Aarav Sharma' }),
+    );
+    expect(convInserts[0]).toMatchObject({
+      account_id: 'acct-1',
+      user_id: 'agent-1',
+      contact_id: 'contact-lead-1',
+      assigned_agent_id: 'agent-1',
+    });
+    expect(convUpdates[0]).toMatchObject({ assigned_agent_id: 'agent-1' });
+    expect(leadUpdates[0]).toMatchObject({
+      contact_id: 'contact-lead-1',
+      conversation_id: 'conv-synced-1',
+    });
+  });
+
+  it('sends welcome message via agent_qr without needing whatsapp_config', async () => {
+    const leadUpdates: Array<Record<string, unknown>> = [];
+    const convUpdates: Array<Record<string, unknown>> = [];
+
+    const fakeLeadRow = {
+      id: 'lead-qr-1',
+      account_id: 'acct-1',
+      full_name: 'Sita Verma',
+      phone: '+919811112222',
+      email: 'sita@example.com',
+      college: 'Gems',
+      course: 'MBA',
+      assigned_to: 'agent-qr-1',
+      contact_id: 'contact-lead-1',
+      conversation_id: 'conv-existing-1',
+      notes: null,
+    };
+
+    const fakeAdmin = {
+      from: vi.fn((table: string) => {
+        const b: Record<string, unknown> = {
+          select: vi.fn(() => b),
+          eq: vi.fn(() => b),
+          update: vi.fn((payload: Record<string, unknown>) => {
+            if (table === 'meta_lead_logs') leadUpdates.push(payload);
+            if (table === 'conversations') convUpdates.push(payload);
+            return b;
+          }),
+          maybeSingle: vi.fn(async () =>
+            table === 'meta_lead_logs'
+              ? { data: fakeLeadRow, error: null }
+              : { data: null, error: null },
+          ),
+          then: (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null }),
+        };
+        return b;
+      }),
+    } as unknown as SupabaseClient;
+
+    const result = await sendLeadWhatsAppMessage({
+      admin: fakeAdmin,
+      accountId: 'acct-1',
+      leadId: 'lead-qr-1',
+      senderUserId: 'agent-qr-1',
+      channel: 'agent_qr',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.channel).toBe('agent_qr');
+    expect(result.senderPhoneNumber).toBe('919606098141');
+    expect(result.conversationId).toBe('conv-existing-1');
+    expect(mockSendAgentQrMessageToConversation).toHaveBeenCalledWith(
+      fakeAdmin,
+      'acct-1',
+      'agent-qr-1',
+      expect.objectContaining({
+        conversationId: 'conv-existing-1',
+        messageType: 'text',
+        senderId: 'agent-qr-1',
+      }),
+    );
+    expect(convUpdates[0]).toMatchObject({ assigned_agent_id: 'agent-qr-1' });
+    expect(leadUpdates[0]).toMatchObject({
+      whatsapp_sent: true,
+      ai_followup_status: 'sent',
+      conversation_id: 'conv-existing-1',
+    });
   });
 });

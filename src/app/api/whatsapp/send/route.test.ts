@@ -341,4 +341,62 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
     expect(res.status).toBe(200)
     expect(sendTemplateMessage).toHaveBeenCalledTimes(1)
   })
+
+  it('sets assigned_agent_id to caller userId when creating a new conversation via contact_id', async () => {
+    callerRole = 'agent'
+    existingConversation = null
+
+    const res = await postContactTemplate()
+
+    expect(res.status).toBe(200)
+    expect(conversationInserts[0]).toMatchObject({
+      assigned_agent_id: 'user-1',
+    })
+  })
+
+  it('blocks an agent with 403 when targeting a conversation assigned to another agent', async () => {
+    callerRole = 'agent'
+    existingConversation = {
+      id: 'conv-other',
+      account_id: 'acct-1',
+      contact_id: 'contact-1',
+      assigned_agent_id: 'other-agent-99',
+      contact: CONTACT,
+    }
+
+    const res = await POST(
+      new Request('http://localhost/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: 'conv-other',
+          message_type: 'template',
+          template_name: 'order_update',
+          template_language: 'en_US',
+          template_params: ['Acme', '#1234'],
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    expect(sendTemplateMessage).not.toHaveBeenCalled()
+    expect(messageInserts).toHaveLength(0)
+  })
+
+  it('blocks an agent with 403 when contact_id belongs to another agent conversation', async () => {
+    callerRole = 'agent'
+    existingConversation = {
+      id: 'conv-other-contact',
+      account_id: 'acct-1',
+      contact_id: 'contact-1',
+      assigned_agent_id: 'other-agent-99',
+      contact: CONTACT,
+    }
+
+    const res = await postContactTemplate()
+
+    expect(res.status).toBe(403)
+    expect(sendTemplateMessage).not.toHaveBeenCalled()
+    expect(messageInserts).toHaveLength(0)
+  })
 })

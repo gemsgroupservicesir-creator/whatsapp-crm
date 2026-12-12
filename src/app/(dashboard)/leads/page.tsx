@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   UserCheck,
@@ -34,7 +35,13 @@ import {
   Check,
   Share2,
   LayoutTemplate,
+  QrCode,
+  Smartphone,
 } from "lucide-react";
+import {
+  AgentQrConnectDialog,
+  type AgentSessionPayload,
+} from "@/components/whatsapp/agent-qr-connect-dialog";
 import { parseLeadNotes, type LeadNote } from "@/lib/leads/notes";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -133,6 +140,7 @@ const STATUS_CONFIG: Record<
 };
 
 export default function LeadsPage() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<"all" | "my" | "unassigned" | "rules">("all");
   const [leads, setLeads] = useState<Lead[]>([]);
   const [stats, setStats] = useState({ total: 0, myLeads: 0, unassigned: 0, converted: 0 });
@@ -210,30 +218,88 @@ export default function LeadsPage() {
   // Test Simulator state
   const [simulating, setSimulating] = useState(false);
 
-  // WhatsApp welcome dispatch state
+  // WhatsApp welcome dispatch & per-agent QR session state
   const [sendingWhatsAppId, setSendingWhatsAppId] = useState<string | null>(null);
   const [bulkSendingWhatsApp, setBulkSendingWhatsApp] = useState(false);
+  const [agentSession, setAgentSession] = useState<AgentSessionPayload | null>(null);
+  const [qrDialogOpen, setQrDialogOpen] = useState(false);
+  const [openingChatId, setOpeningChatId] = useState<string | null>(null);
+  const agentQrConnected = agentSession?.session?.status === "connected";
+
+  const handleOpenLeadChat = async (lead: Lead) => {
+    if (lead.conversation_id) {
+      router.push(`/inbox?c=${lead.conversation_id}`);
+      return;
+    }
+    try {
+      setOpeningChatId(lead.id);
+      const res = await fetch("/api/inbox/start-chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: lead.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.conversation?.id) {
+        throw new Error(data?.error || "Failed to open WhatsApp conversation");
+      }
+      const convId = String(data.conversation.id);
+      setLeads((prev) =>
+        prev.map((l) => (l.id === lead.id ? { ...l, conversation_id: convId } : l))
+      );
+      if (selectedLead && selectedLead.id === lead.id) {
+        setSelectedLead((prev) => (prev ? { ...prev, conversation_id: convId } : null));
+      }
+      router.push(`/inbox?c=${convId}`);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not open WhatsApp chat");
+    } finally {
+      setOpeningChatId(null);
+    }
+  };
 
   const handleSendWhatsApp = async (lead: Lead) => {
+    const isAdminUser = userRole === "owner" || userRole === "admin";
+    const senderMode = agentQrConnected
+      ? "agent_qr"
+      : !isAdminUser
+        ? "agent_qr"
+        : undefined;
+
     try {
       setSendingWhatsAppId(lead.id);
       const res = await fetch("/api/leads/whatsapp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ leadId: lead.id }),
+        body: JSON.stringify({
+          leadId: lead.id,
+          ...(senderMode ? { sender_mode: senderMode } : {}),
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to send WhatsApp message");
+      if (!res.ok) {
+        const errMsg = data.error || "Failed to send WhatsApp message";
+        if (typeof errMsg === "string" && errMsg.includes("Scan My WhatsApp")) {
+          setQrDialogOpen(true);
+        }
+        throw new Error(errMsg);
+      }
 
-      toast.success(
-        `WhatsApp welcome template ("${data.templateUsed || "welcome"}") sent to ${lead.full_name} from Cloud API (${data.cloudPhoneNumber || "+91 89718 71113"})!`
-      );
+      if (data.channel === "agent_qr") {
+        toast.success(
+          `WhatsApp welcome sent to ${lead.full_name} from your WhatsApp (${data.senderPhoneNumber || "QR"})!`
+        );
+      } else {
+        toast.success(
+          `WhatsApp welcome template ("${data.templateUsed || "welcome"}") sent to ${lead.full_name} from Cloud API (${data.cloudPhoneNumber || "+91 89718 71113"})!`
+        );
+      }
       setLeads((prev) =>
         prev.map((l) =>
           l.id === lead.id
             ? {
                 ...l,
                 whatsapp_sent: true,
+                conversation_id: data.conversationId || l.conversation_id,
                 notes: data.updatedNotes ? JSON.stringify(data.updatedNotes) : l.notes,
               }
             : l
@@ -245,6 +311,7 @@ export default function LeadsPage() {
             ? {
                 ...prev,
                 whatsapp_sent: true,
+                conversation_id: data.conversationId || prev.conversation_id,
                 notes: data.updatedNotes ? JSON.stringify(data.updatedNotes) : prev.notes,
               }
             : null
@@ -402,6 +469,22 @@ export default function LeadsPage() {
   }, [fetchDetectedCampaigns]);
 
   useEffect(() => {
+    let active = true;
+    fetch("/api/whatsapp/agent-session", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json().catch(() => null)) as AgentSessionPayload | null;
+      })
+      .then((payload) => {
+        if (active && payload) setAgentSession(payload);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (activeTab === "rules") {
       fetchRules();
     } else {
@@ -435,13 +518,19 @@ export default function LeadsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: leadId, assigned_to: newAgentId }),
       });
-      if (!res.ok) throw new Error("Failed to assign agent");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || "Failed to assign agent");
       const assignedAgent = agents.find((a) => a.userId === newAgentId) || null;
       toast.success(assignedAgent ? `Assigned to ${assignedAgent.fullName}` : "Lead unassigned");
       setLeads((prev) =>
         prev.map((l) =>
           l.id === leadId
-            ? { ...l, assigned_to: newAgentId, assigned_agent: assignedAgent }
+            ? {
+                ...l,
+                assigned_to: newAgentId,
+                assigned_agent: assignedAgent,
+                conversation_id: data?.lead?.conversation_id ?? l.conversation_id,
+              }
             : l
         )
       );
@@ -843,6 +932,30 @@ export default function LeadsPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant={agentQrConnected ? "outline" : "default"}
+            size="sm"
+            onClick={() => setQrDialogOpen(true)}
+            className={cn(
+              "h-9 gap-1.5 cursor-pointer",
+              agentQrConnected
+                ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20"
+                : "bg-emerald-600 hover:bg-emerald-700 text-white"
+            )}
+            title="Connect or check your personal WhatsApp QR session"
+          >
+            {agentQrConnected ? (
+              <Smartphone className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <QrCode className="h-4 w-4" />
+            )}
+            <span>
+              {agentQrConnected
+                ? `My WhatsApp${agentSession?.session?.phoneNumber ? ` (+${agentSession.session.phoneNumber})` : ""}`
+                : "Scan My WhatsApp"}
+            </span>
+          </Button>
+
           <Button
             variant="outline"
             size="sm"
@@ -1683,17 +1796,31 @@ export default function LeadsPage() {
                                 )}
 
                                 {/* Open WhatsApp Conversation */}
-                                {lead.conversation_id ? (
-                                  <Link href={`/inbox?c=${lead.conversation_id}`}>
-                                    <Button
-                                      size="sm"
-                                      variant="default"
-                                      className="h-8 gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-2.5"
-                                    >
-                                      <MessageSquare className="h-3.5 w-3.5" />
-                                      Chat
-                                    </Button>
-                                  </Link>
+                                {lead.phone !== "Pending Token" ? (
+                                  <Button
+                                    size="sm"
+                                    variant={lead.conversation_id ? "default" : "outline"}
+                                    onClick={() => handleOpenLeadChat(lead)}
+                                    disabled={openingChatId === lead.id}
+                                    className={cn(
+                                      "h-8 gap-1 text-xs px-2.5 cursor-pointer",
+                                      lead.conversation_id &&
+                                        "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                    )}
+                                    title={
+                                      lead.conversation_id
+                                        ? `Open WhatsApp chat (${lead.phone})`
+                                        : `Start WhatsApp chat with ${lead.phone}`
+                                    }
+                                  >
+                                    <MessageSquare
+                                      className={cn(
+                                        "h-3.5 w-3.5",
+                                        openingChatId === lead.id && "animate-spin"
+                                      )}
+                                    />
+                                    {openingChatId === lead.id ? "Opening..." : "Chat"}
+                                  </Button>
                                 ) : (
                                   <Link href={`/inbox`}>
                                     <Button
@@ -1715,7 +1842,11 @@ export default function LeadsPage() {
                                     onClick={() => handleSendWhatsApp(lead)}
                                     disabled={sendingWhatsAppId === lead.id}
                                     className="h-8 gap-1 text-xs px-2 cursor-pointer border-emerald-500/40 hover:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                                    title="Send WhatsApp welcome message from Cloud API number (+91 89718 71113)"
+                                    title={
+                                      agentQrConnected || !isAdminOrOwner
+                                        ? "Send WhatsApp welcome message from your scanned WhatsApp number"
+                                        : "Send WhatsApp welcome message from Cloud API number (+91 89718 71113)"
+                                    }
                                   >
                                     <MessageSquare className={cn("h-3.5 w-3.5 text-emerald-600", sendingWhatsAppId === lead.id && "animate-spin")} />
                                     <span className="hidden sm:inline">
@@ -1913,19 +2044,38 @@ export default function LeadsPage() {
 
               <div className="flex items-center gap-2">
                 {selectedLead?.phone && selectedLead.phone !== "Pending Token" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      if (selectedLead) handleSendWhatsApp(selectedLead);
-                    }}
-                    disabled={sendingWhatsAppId === selectedLead?.id}
-                    className="h-8 text-xs gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
-                    title="Send WhatsApp welcome message from Cloud API number (+91 89718 71113)"
-                  >
-                    <MessageSquare className={cn("h-3.5 w-3.5 text-emerald-600", sendingWhatsAppId === selectedLead?.id && "animate-spin")} />
-                    {selectedLead?.whatsapp_sent ? "Resend WA Welcome" : "Send WA Welcome"}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={() => {
+                        if (selectedLead) handleOpenLeadChat(selectedLead);
+                      }}
+                      disabled={openingChatId === selectedLead?.id}
+                      className="h-8 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                    >
+                      <MessageSquare className={cn("h-3.5 w-3.5", openingChatId === selectedLead?.id && "animate-spin")} />
+                      {openingChatId === selectedLead?.id ? "Opening..." : "Open Chat"}
+                    </Button>
+
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (selectedLead) handleSendWhatsApp(selectedLead);
+                      }}
+                      disabled={sendingWhatsAppId === selectedLead?.id}
+                      className="h-8 text-xs gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                      title={
+                        agentQrConnected || !isAdminOrOwner
+                          ? "Send WhatsApp welcome message from your scanned WhatsApp number"
+                          : "Send WhatsApp welcome message from Cloud API number (+91 89718 71113)"
+                      }
+                    >
+                      <MessageSquare className={cn("h-3.5 w-3.5 text-emerald-600", sendingWhatsAppId === selectedLead?.id && "animate-spin")} />
+                      {selectedLead?.whatsapp_sent ? "Resend WA Welcome" : "Send WA Welcome"}
+                    </Button>
+                  </>
                 )}
 
                 {selectedLead?.email && (
@@ -2658,6 +2808,12 @@ export default function LeadsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AgentQrConnectDialog
+        open={qrDialogOpen}
+        onOpenChange={setQrDialogOpen}
+        onSessionChange={setAgentSession}
+      />
     </div>
   );
 }

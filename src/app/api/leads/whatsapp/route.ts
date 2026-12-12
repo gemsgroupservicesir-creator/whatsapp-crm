@@ -7,6 +7,14 @@ import {
   bulkSendLeadWhatsAppMessages,
 } from '@/lib/leads/meta-leads';
 
+import {
+  getBridgeSessionStatus,
+  loadAgentQrSession,
+  loadBridgeConfig,
+  makeAgentSessionId,
+  saveAgentQrSession,
+} from '@/lib/whatsapp/agent-qr';
+
 export const dynamic = 'force-dynamic';
 
 function getAdminClient() {
@@ -18,8 +26,9 @@ function getAdminClient() {
 
 /**
  * POST /api/leads/whatsapp
- * Sends or retries sending a WhatsApp welcome message to a lead or in bulk
- * from the verified WhatsApp Cloud API number.
+ * Sends or retries sending a WhatsApp welcome message to a lead or in bulk.
+ * Agents send via their own scanned WhatsApp QR number whenever connected
+ * (or required when QR bridge is configured).
  */
 export async function POST(request: Request) {
   try {
@@ -98,12 +107,63 @@ export async function POST(request: Request) {
       }
     }
 
+    const requestedMode =
+      body.sender_mode === 'agent_qr' || body.sender_mode === 'cloud_api'
+        ? (body.sender_mode as 'agent_qr' | 'cloud_api')
+        : undefined;
+
+    let channel: 'agent_qr' | 'cloud_api' = requestedMode ?? 'cloud_api';
+
+    if (requestedMode !== 'cloud_api') {
+      let qrSession = await loadAgentQrSession(admin, accountId, user.id).catch(
+        () => null
+      );
+      const bridgeCfg = await loadBridgeConfig(admin, accountId).catch(() => null);
+
+      if (qrSession?.status !== 'connected' && bridgeCfg) {
+        const live = await getBridgeSessionStatus(
+          bridgeCfg,
+          makeAgentSessionId(accountId, user.id)
+        ).catch(() => null);
+        if (live?.status === 'connected') {
+          qrSession = await saveAgentQrSession(admin, accountId, user.id, {
+            status: 'connected',
+            phoneNumber: live.phoneNumber,
+            pushName: live.pushName,
+            jid: live.jid,
+            connectedAt: live.connectedAt || new Date().toISOString(),
+            lastError: null,
+          });
+        }
+      }
+
+      if (qrSession?.status === 'connected') {
+        if (
+          requestedMode === 'agent_qr' ||
+          isAgent ||
+          qrSession.preferredChannel === 'agent_qr'
+        ) {
+          channel = 'agent_qr';
+        }
+      } else if (requestedMode === 'agent_qr' || (isAgent && bridgeCfg)) {
+        return NextResponse.json(
+          {
+            error:
+              'Your personal WhatsApp is not connected yet. Click "Scan My WhatsApp" to link your number first.',
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const result = await sendLeadWhatsAppMessage({
       admin,
       accountId,
       leadId,
       preferredTemplateName: body.templateName || undefined,
       senderUserId: user.id,
+      channel,
+      messageText: typeof body.messageText === 'string' ? body.messageText : undefined,
     });
 
     if (!result.success) {

@@ -37,30 +37,68 @@ export async function GET(request: Request) {
 
     let leadsQuery = admin
       .from('meta_lead_logs')
-      .select('id, full_name, phone, email, course, college, status, assigned_to, created_at')
+      .select('id, full_name, phone, email, course, college, status, assigned_to, contact_id, conversation_id, created_at')
       .eq('account_id', accountId)
       .order('created_at', { ascending: false })
       .limit(80);
 
     if (isAgentOnly) {
-      leadsQuery = leadsQuery.or(`assigned_to.eq.${userId},assigned_to.is.null`);
+      // Agents strictly see ONLY leads allocated to them.
+      leadsQuery = leadsQuery.eq('assigned_to', userId);
     }
 
-    const [{ data: leads }, { data: contacts }, { data: conversations }] =
-      await Promise.all([
-        leadsQuery,
-        admin
+    let convQuery = admin
+      .from('conversations')
+      .select('id, contact_id, assigned_agent_id, contact:contacts(phone)')
+      .eq('account_id', accountId)
+      .limit(200);
+
+    if (isAgentOnly) {
+      convQuery = convQuery.eq('assigned_agent_id', userId);
+    }
+
+    const [{ data: leads }, { data: conversations }] = await Promise.all([
+      leadsQuery,
+      convQuery,
+    ]);
+
+    let contacts: Array<{
+      id: string;
+      name: string | null;
+      phone: string | null;
+      email: string | null;
+      company: string | null;
+      created_at: string;
+    }> | null = [];
+
+    if (isAgentOnly) {
+      const allowedContactIds = Array.from(
+        new Set(
+          [
+            ...(leads || []).map((l) => l.contact_id),
+            ...(conversations || []).map((c) => c.contact_id),
+          ].filter((id): id is string => Boolean(id))
+        )
+      );
+      if (allowedContactIds.length > 0) {
+        const { data: scopedContacts } = await admin
           .from('contacts')
           .select('id, name, phone, email, company, created_at')
           .eq('account_id', accountId)
+          .in('id', allowedContactIds)
           .order('updated_at', { ascending: false })
-          .limit(80),
-        admin
-          .from('conversations')
-          .select('id, contact_id, contact:contacts(phone)')
-          .eq('account_id', accountId)
-          .limit(200),
-      ]);
+          .limit(80);
+        contacts = scopedContacts;
+      }
+    } else {
+      const { data: allContacts } = await admin
+        .from('contacts')
+        .select('id, name, phone, email, company, created_at')
+        .eq('account_id', accountId)
+        .order('updated_at', { ascending: false })
+        .limit(80);
+      contacts = allContacts;
+    }
 
     const convByContactId = new Map<string, string>();
     const convByDigits = new Map<string, string>();
@@ -74,7 +112,11 @@ export async function GET(request: Request) {
     const leadItems = (leads || [])
       .map((l) => {
         const digits = sanitizePhoneForMeta(l.phone || '');
-        const existingConversationId = digits ? (convByDigits.get(digits) ?? null) : null;
+        const existingConversationId =
+          (l.conversation_id as string | null | undefined) ||
+          (l.contact_id ? convByContactId.get(l.contact_id as string) : undefined) ||
+          (digits ? convByDigits.get(digits) : undefined) ||
+          null;
         return {
           kind: 'lead' as const,
           id: l.id,
@@ -147,23 +189,53 @@ export async function POST(request: Request) {
 
     const admin = supabaseAdmin();
     let contactId: string | null = null;
+    let verifiedAssignedLeadId: string | null = null;
+    let verifiedLeadNeedsConvLink = false;
+    let desiredAssigneeId: string = userId;
 
     if (typeof body.contactId === 'string' && body.contactId.trim()) {
+      const cid = body.contactId.trim();
       const { data: contactRow } = await admin
         .from('contacts')
         .select('id')
-        .eq('id', body.contactId.trim())
+        .eq('id', cid)
         .eq('account_id', accountId)
         .maybeSingle();
 
       if (!contactRow) {
         return NextResponse.json({ error: 'Contact not found' }, { status: 404 });
       }
+
+      if (role === 'agent') {
+        const [{ data: ownedConv }, { data: ownedLead }] = await Promise.all([
+          admin
+            .from('conversations')
+            .select('id')
+            .eq('account_id', accountId)
+            .eq('contact_id', cid)
+            .eq('assigned_agent_id', userId)
+            .maybeSingle(),
+          admin
+            .from('meta_lead_logs')
+            .select('id')
+            .eq('account_id', accountId)
+            .eq('contact_id', cid)
+            .eq('assigned_to', userId)
+            .limit(1)
+            .maybeSingle(),
+        ]);
+        if (!ownedConv && !ownedLead) {
+          return NextResponse.json(
+            { error: 'Permission denied: you can only message contacts allocated to you' },
+            { status: 403 }
+          );
+        }
+      }
       contactId = contactRow.id;
     } else if (typeof body.leadId === 'string' && body.leadId.trim()) {
       const { data: leadRow } = await admin
         .from('meta_lead_logs')
-        .select('id, full_name, phone, email, assigned_to')
+        .select('id, full_name, phone, email, assigned_to, contact_id, conversation_id')
         .eq('id', body.leadId.trim())
         .eq('account_id', accountId)
         .maybeSingle();
@@ -171,13 +243,9 @@ export async function POST(request: Request) {
       if (!leadRow) {
         return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
       }
-      if (
-        role === 'agent' &&
-        leadRow.assigned_to &&
-        leadRow.assigned_to !== userId
-      ) {
+      if (role === 'agent' && leadRow.assigned_to !== userId) {
         return NextResponse.json(
-          { error: 'Permission denied for lead assigned to another agent' },
+          { error: 'Permission denied: you can only message leads assigned to you' },
           { status: 403 }
         );
       }
@@ -198,6 +266,11 @@ export async function POST(request: Request) {
         email: leadRow.email || undefined,
       });
       contactId = contactRes.id;
+      verifiedAssignedLeadId = leadRow.id;
+      verifiedLeadNeedsConvLink = !leadRow.conversation_id || !leadRow.contact_id;
+      if (leadRow.assigned_to) {
+        desiredAssigneeId = leadRow.assigned_to;
+      }
     } else if (typeof body.phone === 'string' && body.phone.trim()) {
       const e164 = toPlusE164(body.phone);
       if (!e164) {
@@ -218,6 +291,23 @@ export async function POST(request: Request) {
         name,
       });
       contactId = contactRes.id;
+
+      if (role === 'agent') {
+        const { data: matchingLead } = await admin
+          .from('meta_lead_logs')
+          .select('id, assigned_to')
+          .eq('account_id', accountId)
+          .or(`contact_id.eq.${contactId},phone.eq.${e164}`)
+          .limit(1)
+          .maybeSingle();
+
+        if (matchingLead?.assigned_to && matchingLead.assigned_to !== userId) {
+          return NextResponse.json(
+            { error: 'Permission denied: this lead belongs to another agent' },
+            { status: 403 }
+          );
+        }
+      }
     } else {
       return NextResponse.json(
         { error: 'leadId, contactId, or phone is required' },
@@ -243,7 +333,7 @@ export async function POST(request: Request) {
         user_id: userId,
         contact_id: contactId,
         status: 'open',
-        assigned_agent_id: userId,
+        assigned_agent_id: desiredAssigneeId,
         unread_count: 0,
       });
 
@@ -254,10 +344,24 @@ export async function POST(request: Request) {
         );
       }
       convRow = await loadConv();
+    } else if (role === 'agent') {
+      if (convRow.assigned_agent_id && convRow.assigned_agent_id !== userId) {
+        return NextResponse.json(
+          { error: 'Permission denied: this conversation is assigned to another agent' },
+          { status: 403 }
+        );
+      }
+      if (!convRow.assigned_agent_id) {
+        await admin
+          .from('conversations')
+          .update({ assigned_agent_id: userId })
+          .eq('id', convRow.id);
+        convRow = await loadConv();
+      }
     } else if (!convRow.assigned_agent_id) {
       await admin
         .from('conversations')
-        .update({ assigned_agent_id: userId })
+        .update({ assigned_agent_id: desiredAssigneeId })
         .eq('id', convRow.id);
       convRow = await loadConv();
     }
@@ -267,6 +371,16 @@ export async function POST(request: Request) {
         { error: 'Could not load conversation' },
         { status: 500 }
       );
+    }
+
+    if (verifiedAssignedLeadId && verifiedLeadNeedsConvLink) {
+      await admin
+        .from('meta_lead_logs')
+        .update({
+          contact_id: contactId,
+          conversation_id: convRow.id,
+        })
+        .eq('id', verifiedAssignedLeadId);
     }
 
     return NextResponse.json({

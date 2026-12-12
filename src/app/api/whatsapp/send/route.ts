@@ -43,7 +43,7 @@ export async function POST(request: Request) {
     // still delivered a real WhatsApp message to the customer and merely
     // failed to record it (surfacing as "sent to Meta but failed to save
     // to DB"). RLS can't un-send that, so the role check belongs here.
-    const { supabase, accountId, userId } = await requireRole('agent')
+    const { supabase, accountId, userId, role } = await requireRole('agent')
 
     // Per-user rate limit. Bucket key is scoped to this route so
     // `/broadcast` has an independent budget.
@@ -109,7 +109,7 @@ export async function POST(request: Request) {
     if (conversationIdInput) {
       const { data, error: convError } = await supabase
         .from('conversations')
-        .select('id')
+        .select('id, assigned_agent_id')
         .eq('id', conversationIdInput)
         .eq('account_id', accountId)
         .single()
@@ -118,6 +118,16 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { error: t('common.conversationNotFound') },
           { status: 404 }
+        )
+      }
+      if (
+        role === 'agent' &&
+        data.assigned_agent_id &&
+        data.assigned_agent_id !== userId
+      ) {
+        return NextResponse.json(
+          { error: 'Permission denied: this conversation is assigned to another agent' },
+          { status: 403 }
         )
       }
       conversationId = data.id
@@ -142,8 +152,15 @@ export async function POST(request: Request) {
         supabase,
         accountId,
         userId,
-        contact_id
+        contact_id,
+        role === 'agent',
       )
+      if (resolved === 'forbidden') {
+        return NextResponse.json(
+          { error: 'Permission denied: this conversation is assigned to another agent' },
+          { status: 403 }
+        )
+      }
       if (!resolved) {
         return NextResponse.json(
           { error: t('send.openConversationFailed') },
@@ -162,8 +179,8 @@ export async function POST(request: Request) {
 
     // Route to either the agent's scanned WhatsApp QR session or the workspace
     // Meta Cloud API. Explicit `sender_mode` always wins; when omitted, an agent
-    // with an active scanned QR session whose preference is `agent_qr` defaults
-    // to their own WhatsApp.
+    // with an active scanned QR session defaults to their own WhatsApp unless
+    // they explicitly chose `cloud_api`.
     let useAgentQr = sender_mode === 'agent_qr'
     if (sender_mode === undefined) {
       const qrSession = await loadAgentQrSession(supabase, accountId, userId).catch(
@@ -171,7 +188,7 @@ export async function POST(request: Request) {
       )
       if (
         qrSession?.status === 'connected' &&
-        qrSession.preferredChannel === 'agent_qr'
+        (role === 'agent' || qrSession.preferredChannel === 'agent_qr')
       ) {
         useAgentQr = true
       }
@@ -239,19 +256,29 @@ async function findOrCreateConversation(
   accountId: string,
   userId: string,
   contactId: string,
-): Promise<string | null> {
+  restrictToOwnAgent = false,
+): Promise<string | 'forbidden' | null> {
   const findExisting = async () => {
     const { data } = await supabase
       .from('conversations')
-      .select('id')
+      .select('id, assigned_agent_id')
       .eq('account_id', accountId)
       .eq('contact_id', contactId)
       .maybeSingle()
-    return data?.id ?? null
+    return data ?? null
   }
 
-  const existingId = await findExisting()
-  if (existingId) return existingId
+  const existing = await findExisting()
+  if (existing) {
+    if (
+      restrictToOwnAgent &&
+      existing.assigned_agent_id &&
+      existing.assigned_agent_id !== userId
+    ) {
+      return 'forbidden'
+    }
+    return existing.id
+  }
 
   const { data: created, error } = await supabase
     .from('conversations')
@@ -259,14 +286,24 @@ async function findOrCreateConversation(
       account_id: accountId,
       user_id: userId,
       contact_id: contactId,
+      assigned_agent_id: userId,
     })
     .select('id')
     .single()
 
   if (error) {
     if (isUniqueViolation(error)) {
-      const racedId = await findExisting()
-      if (racedId) return racedId
+      const raced = await findExisting()
+      if (raced) {
+        if (
+          restrictToOwnAgent &&
+          raced.assigned_agent_id &&
+          raced.assigned_agent_id !== userId
+        ) {
+          return 'forbidden'
+        }
+        return raced.id
+      }
     }
     console.error('Error creating conversation for contact send:', error.message)
     return null
