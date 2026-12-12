@@ -11,6 +11,8 @@ import { NextRequest } from "next/server";
 //                      of the test is that these must survive onto whatever
 //                      response the middleware returns — including redirects.
 let mockUser: { id: string } | null = null;
+let mockAuthErrorStatus: number | null = null;
+let mockAuthDelayMs = 0;
 let refreshedCookies: Array<{
   name: string;
   value: string;
@@ -30,8 +32,14 @@ vi.mock("@supabase/ssr", () => ({
       // refreshed inside getUser(), which rotates the refresh token and
       // pushes the new cookies through setAll() before resolving.
       getUser: async () => {
+        if (mockAuthDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, mockAuthDelayMs));
+        }
         if (refreshedCookies.length) opts.cookies.setAll(refreshedCookies);
-        return { data: { user: mockUser } };
+        return {
+          data: { user: mockUser },
+          error: mockAuthErrorStatus ? { status: mockAuthErrorStatus } : null,
+        };
       },
     },
   }),
@@ -44,6 +52,8 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://test.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key";
   mockUser = null;
+  mockAuthErrorStatus = null;
+  mockAuthDelayMs = 0;
   refreshedCookies = [];
 });
 
@@ -134,6 +144,36 @@ describe("middleware — every dashboard route requires a session", () => {
 
     const res = await middleware(new NextRequest(`https://app.test${route}`));
 
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
+  });
+});
+describe("middleware — timeout and webhook bypass resilience", () => {
+  it("passes through webhook requests immediately without redirecting", async () => {
+    mockUser = null;
+    const res = await middleware(
+      new NextRequest("https://app.test/api/whatsapp/bridge/webhook", { method: "POST" }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("does not drop a signed-in user to /login if an existing sb- auth cookie is present and auth returns 504", async () => {
+    mockUser = null;
+    mockAuthErrorStatus = 504;
+    const req = new NextRequest("https://app.test/inbox", {
+      headers: { cookie: "sb-test-auth-token=active-jwt" },
+    });
+    const res = await middleware(req);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it("redirects an unauthenticated visitor without session cookies to /login even on auth 504", async () => {
+    mockUser = null;
+    mockAuthErrorStatus = 504;
+    const req = new NextRequest("https://app.test/inbox");
+    const res = await middleware(req);
     expect(res.status).toBe(307);
     expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
