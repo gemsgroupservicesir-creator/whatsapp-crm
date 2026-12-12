@@ -167,10 +167,10 @@ async function main() {
 
   const launchTunnel = () => {
     if (shuttingDown) return;
-    console.log(`[tunnel] Launching ${cfBin} quick tunnel (http2)...`);
+    console.log(`[tunnel] Launching ${cfBin} quick tunnel (http2, ipv4)...`);
     cfProc = spawn(
       cfBin,
-      ['tunnel', '--url', `http://127.0.0.1:${port}`, '--protocol', 'http2', '--no-autoupdate'],
+      ['tunnel', '--url', `http://127.0.0.1:${port}`, '--protocol', 'http2', '--edge-ip-version', '4', '--no-autoupdate'],
       {
         cwd: ROOT_DIR,
         stdio: ['ignore', 'pipe', 'pipe'],
