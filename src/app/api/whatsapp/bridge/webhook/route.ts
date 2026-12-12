@@ -28,6 +28,8 @@ interface NormalizedBridgeMessageEvent {
   phoneNumber?: string | null;
   pushName?: string | null;
   jid?: string | null;
+  pairingCode?: string | null;
+  pairingPhone?: string | null;
   lastError?: string | null;
   message?: {
     messageId: string;
@@ -55,6 +57,8 @@ function normalizeIncomingPayload(
       phoneNumber: typeof raw.phoneNumber === 'string' ? raw.phoneNumber : null,
       pushName: typeof raw.pushName === 'string' ? raw.pushName : null,
       jid: typeof raw.jid === 'string' ? raw.jid : null,
+      pairingCode: typeof raw.pairingCode === 'string' ? raw.pairingCode : null,
+      pairingPhone: typeof raw.pairingPhone === 'string' ? raw.pairingPhone : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
     };
   }
@@ -238,6 +242,8 @@ export async function POST(request: Request) {
     }
 
     if (normalized.event === 'session.status') {
+      const shouldClearPairing =
+        normalized.status === 'connected' || normalized.status === 'disconnected';
       await saveAgentQrSession(admin, accountId, agentUserId, {
         status: normalized.status || 'disconnected',
         phoneNumber:
@@ -252,6 +258,12 @@ export async function POST(request: Request) {
           normalized.status === 'disconnected'
             ? null
             : (normalized.jid ?? undefined),
+        pairingCode: shouldClearPairing
+          ? null
+          : (normalized.pairingCode ?? undefined),
+        pairingPhone: shouldClearPairing
+          ? null
+          : (normalized.pairingPhone ?? undefined),
         lastError: normalized.lastError ?? null,
         connectedAt:
           normalized.status === 'connected' ? new Date().toISOString() : undefined,

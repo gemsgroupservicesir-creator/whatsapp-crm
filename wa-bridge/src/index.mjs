@@ -15,6 +15,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import {
   computeCloseTransition,
+  normalizePairingPhone,
   shouldReuseActiveRuntime,
 } from './session-policy.mjs';
 
@@ -111,6 +112,9 @@ function serializeRuntime(rt) {
       status: 'disconnected',
       qrDataUrl: null,
       qrText: null,
+      pairingCode: null,
+      pairingPhone: null,
+      lastPairingAt: null,
       phoneNumber: null,
       pushName: null,
       jid: null,
@@ -124,6 +128,9 @@ function serializeRuntime(rt) {
     status: rt.status,
     qrDataUrl: rt.qrDataUrl,
     qrText: rt.qrText,
+    pairingCode: rt.pairingCode ?? null,
+    pairingPhone: rt.pairingPhone ?? null,
+    lastPairingAt: rt.lastPairingAt ?? null,
     phoneNumber: rt.phoneNumber,
     pushName: rt.pushName,
     jid: rt.jid,
@@ -297,12 +304,16 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
     status: 'connecting',
     qrDataUrl: null,
     qrText: null,
+    pairingCode: null,
+    pairingPhone: null,
+    lastPairingAt: null,
     phoneNumber: null,
     pushName: null,
     jid: null,
     connectedAt: null,
     lastQrAt: null,
     lastError: null,
+    hasAccount: false,
     meta,
     sock: null,
     reconnectTimer: null,
@@ -315,6 +326,7 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
   const dir = sessionDirFor(cleanId);
   await fs.mkdir(dir, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(dir);
+  rt.hasAccount = Boolean(state.creds?.account);
   const version = await resolveWaVersion();
 
   const sock = makeWASocket({
@@ -322,7 +334,7 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
     auth: state,
     logger,
     printQRInTerminal: false,
-    browser: Browsers.macOS('CRM Desktop'),
+    browser: Browsers.macOS('Chrome'),
     syncFullHistory: false,
     markOnlineOnConnect: false,
     connectTimeoutMs: 45_000,
@@ -332,12 +344,16 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
   rt.sock = sock;
   sock.ev.on('creds.update', async () => {
     if (rt.sock !== sock) return;
+    if (state.creds?.account) rt.hasAccount = true;
     await saveCreds();
   });
 
   sock.ev.on('connection.update', async (update) => {
     if (rt.sock !== sock) return;
-    const { connection, lastDisconnect, qr } = update;
+    const { connection, lastDisconnect, qr, isNewLogin } = update;
+    if (isNewLogin || state.creds?.account) {
+      rt.hasAccount = true;
+    }
 
     if (qr) {
       try {
@@ -368,6 +384,10 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
       rt.status = 'connected';
       rt.qrDataUrl = null;
       rt.qrText = null;
+      rt.pairingCode = null;
+      rt.pairingPhone = null;
+      rt.lastPairingAt = null;
+      rt.hasAccount = true;
       rt.reconnectAttempts = 0;
       rt.restartAttempts = 0;
       rt.lastError = null;
@@ -397,6 +417,8 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
         message: boomErr?.message,
         reconnectAttempts: rt.reconnectAttempts,
         restartAttempts: rt.restartAttempts,
+        hasAccount: Boolean(state.creds?.account || rt.hasAccount),
+        pairingCode: rt.pairingCode,
       });
 
       console.warn(
@@ -420,12 +442,16 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
         rt.status = transition.status;
         rt.qrDataUrl = null;
         rt.qrText = null;
+        rt.pairingCode = null;
+        rt.pairingPhone = null;
+        rt.lastPairingAt = null;
+        rt.hasAccount = false;
         rt.phoneNumber = null;
         rt.jid = null;
         rt.lastError = transition.lastError;
         rt.reconnectAttempts = 0;
         rt.restartAttempts = 0;
-        // Wipe auth creds so next scan issues a fresh QR cleanly
+        // Wipe auth creds so next scan/OTP issues cleanly
         const files = await fs.readdir(dir).catch(() => []);
         for (const f of files) {
           if (f !== '.meta.json') {
@@ -602,6 +628,91 @@ app.post('/sessions/start', requireBridgeAuth, async (req, res) => {
   } catch (err) {
     console.error('[wa-bridge] POST /sessions/start failed:', err);
     res.status(500).json({ error: err?.message || 'Failed to start QR session' });
+  }
+});
+
+app.post('/sessions/pairing-code', requireBridgeAuth, async (req, res) => {
+  try {
+    const cleanId = sanitizeSessionId(req.body?.sessionId);
+    if (!cleanId) {
+      return res.status(400).json({ error: 'sessionId is required' });
+    }
+
+    const phoneDigits = normalizePairingPhone(req.body?.phoneNumber);
+    if (!phoneDigits) {
+      return res.status(400).json({
+        error:
+          'Valid phone number with country code is required (e.g. +919876543210)',
+      });
+    }
+
+    const existingRt = runtimes.get(cleanId);
+    if (existingRt?.status === 'connected' && !req.body?.forceRestart) {
+      return res.status(409).json({
+        error: `This agent already has WhatsApp connected (${existingRt.phoneNumber || 'active'}). Confirm replace or unlink first.`,
+      });
+    }
+
+    // Start a fresh unregistered socket so Baileys performs noise handshake & emits pair-device
+    const rt = await startOrAttachSession(cleanId, {
+      webhookUrl: req.body?.webhookUrl,
+      accountId: req.body?.accountId,
+      userId: req.body?.userId,
+      agentName: req.body?.agentName,
+      forceRestart: true,
+    });
+
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const current = runtimes.get(cleanId) || rt;
+      if (current.sock && current.status === 'qr_ready' && current.qrText) {
+        break;
+      }
+      if (
+        current.status === 'connected' ||
+        current.status === 'disconnected' ||
+        current.intentionallyStopped
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    const current = runtimes.get(cleanId) || rt;
+    if (!current?.sock || current.status !== 'qr_ready') {
+      return res.status(502).json({
+        error:
+          current?.lastError ||
+          'WhatsApp handshake did not become ready for OTP pairing. Please retry.',
+      });
+    }
+
+    const rawCode = await current.sock.requestPairingCode(phoneDigits);
+    current.pairingCode = rawCode;
+    current.pairingPhone = phoneDigits;
+    current.lastPairingAt = new Date().toISOString();
+    current.lastError = null;
+
+    await postWebhook(current.meta?.webhookUrl, {
+      event: 'session.status',
+      sessionId: cleanId,
+      status: current.status,
+      pairingCode: rawCode,
+      pairingPhone: phoneDigits,
+    });
+
+    res.json(serializeRuntime(current));
+  } catch (err) {
+    const msg = err?.message || 'Failed to request WhatsApp pairing code';
+    console.error('[wa-bridge] POST /sessions/pairing-code failed:', err);
+    const isRateLimit = /rate|429|overlimit/i.test(msg);
+    const isBadReq = /bad-request|invalid|400/i.test(msg);
+    const status = isRateLimit ? 429 : isBadReq ? 400 : 502;
+    res.status(status).json({
+      error: isRateLimit
+        ? 'WhatsApp temporarily rate-limited OTP pairing requests for this number. Wait a minute or use QR scan.'
+        : msg,
+    });
   }
 });
 

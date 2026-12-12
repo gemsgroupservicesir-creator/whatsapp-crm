@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  KeyRound,
   Loader2,
   LogOut,
   QrCode,
@@ -22,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 
@@ -34,6 +38,9 @@ export interface AgentSessionPayload {
   provider?: string;
   qrDataUrl: string | null;
   qrText?: string | null;
+  pairingCode?: string | null;
+  formattedPairingCode?: string | null;
+  pairingPhone?: string | null;
   session: {
     userId: string;
     accountId: string;
@@ -45,6 +52,8 @@ export interface AgentSessionPayload {
     connectedAt: string | null;
     lastQrAt: string | null;
     lastError: string | null;
+    pairingCode?: string | null;
+    pairingPhone?: string | null;
   } | null;
 }
 
@@ -57,6 +66,7 @@ function useAgentQrState({ active, onSessionChange }: UseAgentQrOptions) {
   const [data, setData] = useState<AgentSessionPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [requestingOtp, setRequestingOtp] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [updatingChannel, setUpdatingChannel] = useState(false);
 
@@ -116,6 +126,35 @@ function useAgentQrState({ active, onSessionChange }: UseAgentQrOptions) {
     }
   };
 
+  const requestOtp = async (phoneNumber: string, forceRestart = true) => {
+    setRequestingOtp(true);
+    try {
+      const res = await fetch('/api/whatsapp/agent-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'pairing_code',
+          phoneNumber,
+          forceRestart,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(json?.error || 'Could not generate WhatsApp OTP pairing code');
+        return;
+      }
+      setData(json);
+      onSessionChange?.(json);
+      toast.success(
+        `OTP ready: ${json.formattedPairingCode || json.pairingCode} — enter it on your phone's WhatsApp app`
+      );
+    } catch {
+      toast.error('Failed to connect to WhatsApp bridge for OTP');
+    } finally {
+      setRequestingOtp(false);
+    }
+  };
+
   const setPreferredChannel = async (preferredChannel: AgentQrChannel) => {
     setUpdatingChannel(true);
     try {
@@ -159,6 +198,9 @@ function useAgentQrState({ active, onSessionChange }: UseAgentQrOptions) {
         const next: AgentSessionPayload = {
           ...prev,
           qrDataUrl: null,
+          pairingCode: null,
+          formattedPairingCode: null,
+          pairingPhone: null,
           session: json.session,
         };
         onSessionChange?.(next);
@@ -174,10 +216,12 @@ function useAgentQrState({ active, onSessionChange }: UseAgentQrOptions) {
     data,
     loading,
     starting,
+    requestingOtp,
     disconnecting,
     updatingChannel,
     fetchStatus,
     startQr,
+    requestOtp,
     setPreferredChannel,
     disconnect,
   };
@@ -192,13 +236,19 @@ function AgentQrContent({
     data,
     loading,
     starting,
+    requestingOtp,
     disconnecting,
     updatingChannel,
     fetchStatus,
     startQr,
+    requestOtp,
     setPreferredChannel,
     disconnect,
   } = state;
+
+  const [linkMode, setLinkMode] = useState<'qr' | 'otp' | null>(null);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [copiedOtp, setCopiedOtp] = useState(false);
 
   if (loading && !data) {
     return (
@@ -324,9 +374,22 @@ function AgentQrContent({
     );
   }
 
+  const pairingCode =
+    data?.formattedPairingCode || data?.pairingCode || sess?.pairingCode || null;
+  const pairingPhone = data?.pairingPhone || sess?.pairingPhone || null;
+  const activeMode = linkMode ?? (pairingCode ? 'otp' : 'qr');
+
   const isRestartBanner =
     status === 'connecting' &&
     Boolean(sess?.lastError && /restart required/i.test(sess.lastError));
+
+  const handleCopyOtp = async () => {
+    if (!pairingCode) return;
+    await navigator.clipboard.writeText(pairingCode);
+    setCopiedOtp(true);
+    toast.success(`Copied OTP ${pairingCode}`);
+    setTimeout(() => setCopiedOtp(false), 2000);
+  };
 
   return (
     <div className="space-y-4">
@@ -336,7 +399,130 @@ function AgentQrContent({
         </div>
       )}
 
-      {qrDataUrl ? (
+      <div className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-muted/40 p-1">
+        <button
+          type="button"
+          onClick={() => setLinkMode('qr')}
+          className={cn(
+            'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+            activeMode === 'qr'
+              ? 'bg-background text-foreground shadow-sm'
+              : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <QrCode className="h-3.5 w-3.5" />
+          Scan QR Code
+        </button>
+        <button
+          type="button"
+          onClick={() => setLinkMode('otp')}
+          className={cn(
+            'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+            activeMode === 'otp'
+              ? 'bg-background text-foreground shadow-sm'
+              : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          Phone OTP Code
+        </button>
+      </div>
+
+      {activeMode === 'otp' ? (
+        <div className="space-y-4 rounded-xl border border-border bg-muted/30 p-5">
+          {pairingCode ? (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
+                Waiting for OTP entry on +{pairingPhone || phoneInput.replace(/\D/g, '')}...
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+                <span className="font-mono text-2xl font-bold tracking-[0.18em] text-emerald-600 dark:text-emerald-400 select-all">
+                  {pairingCode}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleCopyOtp()}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  {copiedOtp ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy Code
+                    </>
+                  )}
+                </Button>
+              </div>
+              <ol className="list-inside list-decimal space-y-1 text-xs text-muted-foreground">
+                <li>
+                  Tap the WhatsApp notification or open{' '}
+                  <strong className="text-foreground">WhatsApp → Linked Devices → Link a Device</strong>.
+                </li>
+                <li>
+                  Tap <strong className="text-foreground">Link with phone number instead</strong>.
+                </li>
+                <li>
+                  Enter <strong className="font-mono text-foreground">{pairingCode}</strong> to connect immediately.
+                </li>
+              </ol>
+            </div>
+          ) : (
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                Connect with an 8-character WhatsApp OTP
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Enter your WhatsApp number with + country code to receive a pairing code notification directly on your phone.
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              value={phoneInput || (pairingPhone ? `+${pairingPhone}` : '')}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              placeholder="+919876543210"
+              disabled={requestingOtp}
+              className="font-mono text-sm"
+            />
+            <Button
+              type="button"
+              disabled={requestingOtp}
+              onClick={() => {
+                const targetPhone = (
+                  phoneInput ||
+                  (pairingPhone ? `+${pairingPhone}` : '')
+                ).trim();
+                if (!targetPhone) {
+                  toast.error('Enter your phone number with + country code (e.g. +919876543210)');
+                  return;
+                }
+                void requestOtp(targetPhone, true);
+              }}
+              className="shrink-0 gap-1.5"
+            >
+              {requestingOtp ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Sending OTP...
+                </>
+              ) : (
+                <>
+                  <KeyRound className="h-4 w-4" />
+                  {pairingCode ? 'New OTP Code' : 'Send OTP Code'}
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+      ) : qrDataUrl ? (
         <div className="flex flex-col items-center gap-4 rounded-xl border border-border bg-muted/30 p-5 sm:flex-row sm:items-start">
           <div className="shrink-0 rounded-xl bg-white p-3 shadow-sm">
             {/* eslint-disable-next-line @next/next/no-img-element */}

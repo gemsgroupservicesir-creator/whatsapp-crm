@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import {
   Check,
   Copy,
+  KeyRound,
   Loader2,
   QrCode,
   RefreshCw,
@@ -19,8 +20,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { AgentQrConnectDialog } from '@/components/whatsapp/agent-qr-connect-dialog';
+import {
+  AdminAgentOtpDialog,
+  type AdminOtpAgentTarget,
+} from '@/components/whatsapp/admin-agent-otp-dialog';
 
-interface TeamSessionSummary {
+interface TeamSessionSummary extends AdminOtpAgentTarget {
   userId: string;
   fullName: string;
   email: string | null;
@@ -29,6 +34,9 @@ interface TeamSessionSummary {
   phoneNumber: string | null;
   pushName: string | null;
   connectedAt: string | null;
+  pairingCode?: string | null;
+  formattedPairingCode?: string | null;
+  pairingPhone?: string | null;
 }
 
 export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
@@ -44,9 +52,11 @@ export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [teamSessions, setTeamSessions] = useState<TeamSessionSummary[]>([]);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [otpModalOpen, setOtpModalOpen] = useState(false);
+  const [otpTarget, setOtpTarget] = useState<TeamSessionSummary | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [cfgRes, teamRes] = await Promise.all([
         fetch('/api/whatsapp/bridge/config', { cache: 'no-store' }),
@@ -66,13 +76,24 @@ export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
         setTeamSessions(teamJson.teamSessions);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const hasPendingTeamOtp = teamSessions.some(
+    (m) => m.status === 'qr_ready' || m.status === 'connecting'
+  );
+  useEffect(() => {
+    if (!hasPendingTeamOtp) return;
+    const id = window.setInterval(() => {
+      void loadAll(true);
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [hasPendingTeamOtp, loadAll]);
 
   const handleSave = async () => {
     if (!bridgeUrl.trim()) {
@@ -257,15 +278,39 @@ export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
           </div>
         )}
 
-        {/* Team agent QR connection overview */}
+        {/* Team agent WhatsApp connection overview (QR + Admin OTP) */}
         {teamSessions.length > 0 && (
           <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Team Agent WhatsApp Numbers
-            </p>
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Team Agent WhatsApp Numbers
+              </p>
+              {canEdit && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!bridgeOnline}
+                  onClick={() => {
+                    const firstDisconnected =
+                      teamSessions.find((m) => m.status !== 'connected') ??
+                      teamSessions[0];
+                    setOtpTarget(firstDisconnected || null);
+                    setOtpModalOpen(true);
+                  }}
+                  className="h-7 gap-1.5 text-xs"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-primary" />
+                  Add Agent WhatsApp (OTP)
+                </Button>
+              )}
+            </div>
             <div className="grid gap-2 sm:grid-cols-2">
               {teamSessions.map((member) => {
                 const isLive = member.status === 'connected';
+                const hasOtpPending =
+                  member.status === 'qr_ready' &&
+                  Boolean(member.formattedPairingCode || member.pairingCode);
                 return (
                   <div
                     key={member.userId}
@@ -276,20 +321,51 @@ export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
                         {member.fullName}
                       </p>
                       <p className="truncate text-[11px] text-muted-foreground">
-                        {member.phoneNumber || member.email || member.role}
+                        {member.phoneNumber ||
+                          (member.pairingPhone ? `+${member.pairingPhone}` : null) ||
+                          member.email ||
+                          member.role}
                       </p>
                     </div>
-                    <Badge
-                      variant={isLive ? 'default' : 'outline'}
-                      className={
-                        isLive
-                          ? 'shrink-0 gap-1 bg-emerald-600 text-[10px] text-white hover:bg-emerald-600'
-                          : 'shrink-0 text-[10px] text-muted-foreground'
-                      }
-                    >
-                      <Smartphone className="h-3 w-3" />
-                      {isLive ? 'Connected' : member.status.replace('_', ' ')}
-                    </Badge>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {hasOtpPending ? (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 font-mono text-[10px] text-amber-400"
+                        >
+                          OTP: {member.formattedPairingCode || member.pairingCode}
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant={isLive ? 'default' : 'outline'}
+                          className={
+                            isLive
+                              ? 'gap-1 bg-emerald-600 text-[10px] text-white hover:bg-emerald-600'
+                              : 'text-[10px] text-muted-foreground'
+                          }
+                        >
+                          <Smartphone className="h-3 w-3" />
+                          {isLive ? 'Connected' : member.status.replace('_', ' ')}
+                        </Badge>
+                      )}
+                      {canEdit && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={!bridgeOnline}
+                          onClick={() => {
+                            setOtpTarget(member);
+                            setOtpModalOpen(true);
+                          }}
+                          className="h-7 gap-1 px-2 text-[11px]"
+                          title={`Send WhatsApp OTP to link ${member.fullName}`}
+                        >
+                          <KeyRound className="h-3 w-3 text-primary" />
+                          {isLive ? 'Change' : 'OTP'}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -301,7 +377,15 @@ export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
       <AgentQrConnectDialog
         open={qrModalOpen}
         onOpenChange={setQrModalOpen}
-        onSessionChange={() => void loadAll()}
+        onSessionChange={() => void loadAll(true)}
+      />
+
+      <AdminAgentOtpDialog
+        open={otpModalOpen}
+        onOpenChange={setOtpModalOpen}
+        agent={otpTarget}
+        teamAgents={teamSessions}
+        onLinked={() => void loadAll(true)}
       />
     </Card>
   );

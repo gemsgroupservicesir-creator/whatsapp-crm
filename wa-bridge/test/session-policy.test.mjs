@@ -95,4 +95,26 @@ describe('computeCloseTransition', () => {
       delayMs: 4000,
     });
   });
+
+  it('clears expired pairing session on non-515 close before account registration', () => {
+    const t = computeCloseTransition({
+      statusCode: 408,
+      message: 'QR refs attempts ended',
+      hasAccount: false,
+      pairingCode: 'ABCD1234',
+    });
+    assert.equal(t.action, 'logout');
+    assert.equal(t.status, 'disconnected');
+    assert.equal(t.delayMs, null);
+  });
+});
+
+import { normalizePairingPhone } from '../src/session-policy.mjs';
+
+describe('normalizePairingPhone', () => {
+  it('strips formatting and rejects local zero-prefixed or short numbers', () => {
+    assert.equal(normalizePairingPhone('+91 98765-43210'), '919876543210');
+    assert.equal(normalizePairingPhone('09876543210'), null);
+    assert.equal(normalizePairingPhone('12345'), null);
+  });
 });

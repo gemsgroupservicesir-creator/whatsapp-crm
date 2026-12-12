@@ -47,6 +47,9 @@ export interface AgentQrSessionRecord {
   phoneNumber: string | null;
   pushName: string | null;
   jid: string | null;
+  pairingCode?: string | null;
+  pairingPhone?: string | null;
+  lastPairingAt?: string | null;
   preferredChannel: WhatsAppSenderMode;
   lastQrAt: string | null;
   connectedAt: string | null;
@@ -59,12 +62,25 @@ export interface LiveBridgeSessionState {
   status: AgentQrStatus;
   qrDataUrl: string | null;
   qrText: string | null;
+  pairingCode: string | null;
+  pairingPhone: string | null;
+  lastPairingAt: string | null;
   phoneNumber: string | null;
   pushName: string | null;
   jid: string | null;
   lastError: string | null;
   connectedAt: string | null;
   lastQrAt: string | null;
+}
+
+export function formatPairingCode(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const clean = String(raw).replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (!clean) return null;
+  if (clean.length === 8) {
+    return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  }
+  return clean;
 }
 
 export interface BridgeHealthResult {
@@ -315,6 +331,9 @@ export function defaultAgentSessionRecord(
     phoneNumber: null,
     pushName: null,
     jid: null,
+    pairingCode: null,
+    pairingPhone: null,
+    lastPairingAt: null,
     preferredChannel: 'agent_qr',
     lastQrAt: null,
     connectedAt: null,
@@ -549,6 +568,12 @@ function normalizeBridgeSessionPayload(
         : typeof payload.code === 'string'
           ? payload.code
           : null,
+    pairingCode:
+      typeof payload.pairingCode === 'string' ? payload.pairingCode : null,
+    pairingPhone:
+      typeof payload.pairingPhone === 'string' ? payload.pairingPhone : null,
+    lastPairingAt:
+      typeof payload.lastPairingAt === 'string' ? payload.lastPairingAt : null,
     phoneNumber: explicitPhone || phoneFromBridgeJid(jid),
     pushName:
       typeof payload.pushName === 'string'
@@ -643,6 +668,48 @@ export async function startBridgeSession(
       (res.data?.error as string) || `Bridge failed to start QR session (HTTP ${res.status})`
     );
   }
+  return normalizeBridgeSessionPayload(opts.sessionId, res.data);
+}
+
+/**
+ * Generates an 8-character WhatsApp Linked Devices pairing code (OTP)
+ * for an agent's phone number via wa-bridge.
+ */
+export async function requestBridgePairingCode(
+  cfg: BridgeConfig,
+  opts: {
+    sessionId: string;
+    phoneNumber: string;
+    webhookUrl: string;
+    accountId: string;
+    userId: string;
+    agentName?: string;
+    forceRestart?: boolean;
+  }
+): Promise<LiveBridgeSessionState> {
+  if (cfg.provider !== 'baileys-bridge') {
+    throw new Error(
+      'Phone OTP pairing code requires the Bundled Baileys Bridge (wa-bridge).'
+    );
+  }
+
+  const res = await fetchBridgeJson<Record<string, unknown>>(
+    cfg,
+    '/sessions/pairing-code',
+    {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    },
+    22_000
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      (res.data?.error as string) ||
+        `Bridge failed to generate WhatsApp OTP pairing code (HTTP ${res.status})`
+    );
+  }
+
   return normalizeBridgeSessionPayload(opts.sessionId, res.data);
 }
 

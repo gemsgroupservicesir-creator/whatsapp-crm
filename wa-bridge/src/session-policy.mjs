@@ -19,6 +19,14 @@ export function shouldReuseActiveRuntime(rt, options = {}) {
   return rt.status === 'connecting' && Boolean(rt.sock || rt.reconnectTimer);
 }
 
+export function normalizePairingPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 8 || digits.length > 15 || digits.startsWith('0')) {
+    return null;
+  }
+  return digits;
+}
+
 /**
  * Computes the next session state & reconnect policy after Baileys closes.
  */
@@ -27,6 +35,8 @@ export function computeCloseTransition({
   message,
   reconnectAttempts = 0,
   restartAttempts = 0,
+  hasAccount = true,
+  pairingCode = null,
 }) {
   if (statusCode === DISCONNECT_CODES.loggedOut) {
     return {
@@ -40,7 +50,7 @@ export function computeCloseTransition({
   }
 
   if (statusCode === DISCONNECT_CODES.restartRequired) {
-    // 515 ("Stream Errored (restart required)") is normal after QR scan:
+    // 515 ("Stream Errored (restart required)") is normal after QR scan / pairing:
     // reconnect rapidly with the saved creds without showing an error banner,
     // backing off only if 515 repeats unexpectedly multiple times in a row.
     const nextRestarts = restartAttempts + 1;
@@ -53,6 +63,17 @@ export function computeCloseTransition({
       reconnectAttempts: 0,
       restartAttempts: nextRestarts,
       delayMs,
+    };
+  }
+
+  if (!hasAccount && pairingCode) {
+    return {
+      action: 'logout',
+      status: 'disconnected',
+      lastError: 'Pairing OTP expired or closed — request a new pairing code.',
+      reconnectAttempts: 0,
+      restartAttempts: 0,
+      delayMs: null,
     };
   }
 

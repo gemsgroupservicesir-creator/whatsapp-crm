@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   BRIDGE_CONFIG_FIELD,
+  formatPairingCode,
   loadBridgeConfig,
   makeAgentSessionId,
   normalizeBridgeUrl,
   parseAgentSessionId,
   phoneFromBridgeJid,
+  requestBridgePairingCode,
   saveBridgeConfig,
   sendAgentQrMessageToConversation,
   timingSafeSecretEquals,
@@ -334,5 +336,51 @@ describe('agent-qr helpers & transport', () => {
     expect(updated.status).toBe('connected');
     expect(mem.customFields).toHaveLength(1);
     expect(mem.customFields[0].id).toBe('cf-new');
+  });
+
+  it('formats 8-character OTP pairing codes cleanly and forwards bridge pairing request', async () => {
+    expect(formatPairingCode('abcd1234')).toBe('ABCD-1234');
+    expect(formatPairingCode(null)).toBeNull();
+
+    const fetchSpy = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          sessionId: 'agent_1_2',
+          status: 'qr_ready',
+          pairingCode: 'WXYZ5678',
+          pairingPhone: '919876543210',
+          lastPairingAt: '2026-12-12T10:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const state = await requestBridgePairingCode(
+      {
+        bridgeUrl: 'https://bridge.example.test',
+        encryptedApiKey: 'enc',
+        apiKey: 'secret-key',
+        provider: 'baileys-bridge',
+        defaultChannel: 'agent_qr',
+        updatedAt: '2026-12-12T10:00:00Z',
+      },
+      {
+        sessionId: 'agent_1_2',
+        phoneNumber: '919876543210',
+        webhookUrl: 'https://crm.example.test/api/whatsapp/bridge/webhook',
+        accountId: '1',
+        userId: '2',
+        agentName: 'Agent Two',
+      },
+    );
+
+    expect(state.pairingCode).toBe('WXYZ5678');
+    expect(state.pairingPhone).toBe('919876543210');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://bridge.example.test/sessions/pairing-code',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    vi.unstubAllGlobals();
   });
 });

@@ -25,10 +25,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
+  KeyRound,
   Loader2,
   Mail,
   MailX,
   Plus,
+  Smartphone,
   Trash2,
   UsersRound,
 } from 'lucide-react';
@@ -72,6 +74,10 @@ import {
   PRESENCE_DOT_CLASS,
   PresenceDot,
 } from '@/components/presence/presence-dot';
+import {
+  AdminAgentOtpDialog,
+  type AdminOtpAgentTarget,
+} from '@/components/whatsapp/admin-agent-otp-dialog';
 import { InviteMemberDialog } from './invite-member-dialog';
 import { SettingsPanelHead } from './settings-panel-head';
 import { ROLE_META } from './role-meta';
@@ -139,13 +145,21 @@ export function MembersTab() {
   const [pendingMemberAction, setPendingMemberAction] = useState<string | null>(
     null,
   );
+  const [waSessions, setWaSessions] = useState<AdminOtpAgentTarget[]>([]);
+  const [waBridgeOnline, setWaBridgeOnline] = useState(false);
+  const [otpTarget, setOtpTarget] = useState<AdminOtpAgentTarget | null>(null);
 
   const loadEverything = useCallback(async () => {
     try {
-      const [mres, ires] = await Promise.all([
+      const [mres, ires, wres] = await Promise.all([
         fetch('/api/account/members', { cache: 'no-store' }),
         canManageMembers
           ? fetch('/api/account/invitations', { cache: 'no-store' })
+          : Promise.resolve(null),
+        canManageMembers
+          ? fetch('/api/whatsapp/agent-session?team=1', { cache: 'no-store' }).catch(
+              () => null,
+            )
           : Promise.resolve(null),
       ]);
 
@@ -156,6 +170,16 @@ export function MembersTab() {
       }
       const mdata = (await mres.json()) as { members: Member[] };
       setMembers(mdata.members);
+
+      if (wres && wres.ok) {
+        const wdata = await wres.json().catch(() => null);
+        if (wdata) {
+          setWaBridgeOnline(Boolean(wdata.bridgeOnline));
+          if (Array.isArray(wdata.teamSessions)) {
+            setWaSessions(wdata.teamSessions);
+          }
+        }
+      }
 
       if (ires) {
         if (!ires.ok) {
@@ -338,6 +362,12 @@ export function MembersTab() {
                 presenceRow?.last_seen_at ?? null,
                 now,
               );
+              const waInfo = waSessions.find((s) => s.userId === member.user_id);
+              const waLive = waInfo?.status === 'connected';
+              const waOtp =
+                waInfo?.status === 'qr_ready'
+                  ? waInfo.formattedPairingCode || waInfo.pairingCode || null
+                  : null;
 
               return (
                 <li
@@ -381,13 +411,27 @@ export function MembersTab() {
                     </Tooltip>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="truncate text-sm font-medium text-foreground">
                           {member.full_name || t('unnamed')}
                         </span>
                         {isSelf && (
                           <Badge className="bg-muted text-muted-foreground border-border text-[10px] uppercase tracking-wide">
                             {t('you')}
+                          </Badge>
+                        )}
+                        {canManageMembers && waLive && (
+                          <Badge className="gap-1 bg-emerald-600/15 text-emerald-500 border border-emerald-500/30 text-[10px]">
+                            <Smartphone className="size-2.5" />
+                            {waInfo?.phoneNumber || 'WhatsApp Linked'}
+                          </Badge>
+                        )}
+                        {canManageMembers && !waLive && waOtp && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 bg-amber-500/10 font-mono text-[10px] text-amber-400"
+                          >
+                            OTP: {waOtp}
                           </Badge>
                         )}
                       </div>
@@ -410,6 +454,35 @@ export function MembersTab() {
                       inline. Items align to the start on mobile so the
                       role dropdown lines up under the avatar. */}
                   <div className="flex items-center gap-2 sm:gap-3">
+                    {canManageMembers && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!waBridgeOnline}
+                        onClick={() =>
+                          setOtpTarget(
+                            waInfo ?? {
+                              userId: member.user_id,
+                              fullName: member.full_name || member.email || 'Agent',
+                              email: member.email,
+                              role: member.role,
+                              status: 'disconnected',
+                            },
+                          )
+                        }
+                        className="h-8 gap-1.5 text-xs"
+                        title={
+                          waBridgeOnline
+                            ? `Link or update ${member.full_name || 'agent'}'s WhatsApp via OTP`
+                            : 'Start wa-bridge first in Settings -> WhatsApp'
+                        }
+                      >
+                        <KeyRound className="size-3.5 text-primary" />
+                        {waLive ? 'WA OTP' : 'Link WA (OTP)'}
+                      </Button>
+                    )}
+
                     {/* Role display / editor. Inline Select is admin+
                         only AND not allowed on the owner row (owner
                         changes go through transfer, which lands later). */}
@@ -564,6 +637,27 @@ export function MembersTab() {
         open={inviteOpen}
         onOpenChange={setInviteOpen}
         onCreated={loadEverything}
+      />
+
+      <AdminAgentOtpDialog
+        open={otpTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setOtpTarget(null);
+        }}
+        agent={otpTarget}
+        teamAgents={members.map((m) => {
+          const wa = waSessions.find((s) => s.userId === m.user_id);
+          return (
+            wa ?? {
+              userId: m.user_id,
+              fullName: m.full_name || m.email || 'Agent',
+              email: m.email,
+              role: m.role,
+              status: 'disconnected',
+            }
+          );
+        })}
+        onLinked={loadEverything}
       />
 
       <Dialog
