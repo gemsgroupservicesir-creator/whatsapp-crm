@@ -1,0 +1,22 @@
+{
+  "name": "wa-crm-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Persistent Multi-Device WhatsApp Web QR gateway for multi-agent CRM workspaces",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "tunnel": "node start-mac-tunnel.mjs"
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@supabase/supabase-js": "^2.99.0",
+    "@whiskeysockets/baileys": "^7.2.1",
+    "express": "^5.1.0",
+    "pino": "^9.7.0",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

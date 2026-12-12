@@ -10,11 +10,12 @@ import {
 import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
 import type { Conversation, ConversationStatus, Tag } from "@/types";
-import { Search, ChevronDown, X } from "lucide-react";
+import { Search, ChevronDown, X, QrCode, MessageSquarePlus, Smartphone } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -37,6 +38,10 @@ interface ConversationListProps {
    */
   resyncToken?: number;
   initialFilter?: InboxFilter;
+  onOpenNewChat?: () => void;
+  onOpenAgentQr?: () => void;
+  agentQrConnected?: boolean;
+  agentQrPhone?: string | null;
 }
 
 const STATUS_COLORS: Record<ConversationStatus, string> = {
@@ -53,6 +58,10 @@ export function ConversationList({
   onConversationsLoaded,
   resyncToken = 0,
   initialFilter = "all",
+  onOpenNewChat,
+  onOpenAgentQr,
+  agentQrConnected = false,
+  agentQrPhone = null,
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
   
@@ -228,8 +237,57 @@ export function ConversationList({
     // the single pane showing; fixed 320px on desktop where it shares the
     // row with the thread + contact sidebar.
     <div className="flex h-full w-full flex-col border-r border-border bg-card lg:w-80">
-      {/* Search + Filter */}
+      {/* Search + Quick Actions + Filter */}
       <div className="space-y-2 border-b border-border p-3">
+        {(onOpenNewChat || onOpenAgentQr) && (
+          <div className="flex items-center gap-1.5">
+            {onOpenNewChat && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onOpenNewChat}
+                className="h-8 flex-1 justify-center gap-1.5 text-xs"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5 text-primary" />
+                Message Lead
+              </Button>
+            )}
+            {onOpenAgentQr && (
+              <Button
+                type="button"
+                size="sm"
+                variant={agentQrConnected ? "secondary" : "default"}
+                onClick={onOpenAgentQr}
+                className={cn(
+                  "h-8 shrink-0 gap-1.5 px-2.5 text-xs",
+                  agentQrConnected &&
+                    "border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
+                )}
+                title={
+                  agentQrConnected
+                    ? `Connected: ${agentQrPhone || "Your WhatsApp"}`
+                    : "Scan your WhatsApp QR"
+                }
+              >
+                {agentQrConnected ? (
+                  <>
+                    <Smartphone className="h-3.5 w-3.5" />
+                    <span className="max-w-24 truncate">
+                      {agentQrPhone || "QR Live"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>Scan QR</span>
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
+        )}
+
         <div className="relative">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input

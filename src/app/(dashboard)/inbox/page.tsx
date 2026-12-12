@@ -14,8 +14,14 @@ import { ConversationList } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
 import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactSidebar } from "@/components/inbox/contact-sidebar";
+import {
+  AgentQrConnectDialog,
+  type AgentSessionPayload,
+} from "@/components/whatsapp/agent-qr-connect-dialog";
+import { NewLeadChatDialog } from "@/components/inbox/new-lead-chat-dialog";
+import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { WifiOff } from "lucide-react";
+import { WifiOff, QrCode } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   applyMessageUpdate,
@@ -63,6 +69,11 @@ function InboxPageInner() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  const [agentSession, setAgentSession] = useState<AgentSessionPayload | null>(
+    null
+  );
+  const [qrDialogOpen, setQrDialogOpen] = useState(false);
+  const [newLeadChatOpen, setNewLeadChatOpen] = useState(false);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -229,13 +240,21 @@ function InboxPageInner() {
         return;
       }
 
-      const { data } = await supabase
-        .from("whatsapp_config")
-        .select("status")
-        .eq("account_id", accountId)
-        .maybeSingle();
+      const [{ data }, agentRes] = await Promise.all([
+        supabase
+          .from("whatsapp_config")
+          .select("status")
+          .eq("account_id", accountId)
+          .maybeSingle(),
+        fetch("/api/whatsapp/agent-session", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
 
       setWhatsappConnected(data?.status === "connected");
+      if (agentRes) {
+        setAgentSession(agentRes as AgentSessionPayload);
+      }
     };
 
     checkConnection();
@@ -580,6 +599,22 @@ function InboxPageInner() {
     [activeConversation]
   );
 
+  const agentQrConnected = agentSession?.session?.status === "connected";
+  const agentQrPhone = agentSession?.session?.phoneNumber ?? null;
+
+  const handleConversationStarted = useCallback(
+    (conv: Conversation) => {
+      setConversations((prev) => {
+        const exists = prev.some((c) => c.id === conv.id);
+        return exists
+          ? prev.map((c) => (c.id === conv.id ? conv : c))
+          : [conv, ...prev];
+      });
+      handleSelectConversation(conv);
+    },
+    [handleSelectConversation],
+  );
+
   // On mobile (<lg) we show a SINGLE pane — either the list or the
   // thread — rather than cramming both side-by-side. Selecting a
   // conversation slides the thread in; the thread's back button pops
@@ -589,14 +624,25 @@ function InboxPageInner() {
 
   return (
     <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
-      {/* WhatsApp connection banner — in the flex column, not absolute,
-          so it pushes the panels down instead of overlapping them. */}
-      {whatsappConnected === false && (
-        <div className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
-          <WifiOff className="h-4 w-4 text-amber-400" />
-          <p className="text-xs text-amber-400">
-            {t("whatsappNotConnected")}
-          </p>
+      {/* WhatsApp connection banner — hidden once either workspace Cloud API
+          or this agent's scanned WhatsApp QR is connected. */}
+      {whatsappConnected === false && !agentQrConnected && (
+        <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
+          <div className="flex items-center gap-2">
+            <WifiOff className="h-4 w-4 text-amber-400" />
+            <p className="text-xs text-amber-400">
+              {t("whatsappNotConnected")}
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setQrDialogOpen(true)}
+            className="h-7 gap-1.5 border-amber-500/40 bg-background/60 text-xs text-amber-200 hover:bg-amber-500/20"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            Scan My WhatsApp (QR)
+          </Button>
         </div>
       )}
 
@@ -617,6 +663,10 @@ function InboxPageInner() {
             onConversationsLoaded={handleConversationsLoaded}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
+            onOpenNewChat={() => setNewLeadChatOpen(true)}
+            onOpenAgentQr={() => setQrDialogOpen(true)}
+            agentQrConnected={agentQrConnected}
+            agentQrPhone={agentQrPhone}
           />
         </div>
 
@@ -651,6 +701,9 @@ function InboxPageInner() {
             onRefresh={handleManualRefresh}
             contactPanelOpen={contactPanelOpen}
             onToggleContactPanel={handleToggleContactPanel}
+            agentSession={agentSession}
+            onOpenAgentQr={() => setQrDialogOpen(true)}
+            onOpenNewChat={() => setNewLeadChatOpen(true)}
           />
         </div>
 
@@ -664,6 +717,18 @@ function InboxPageInner() {
           </div>
         )}
       </div>
+
+      <AgentQrConnectDialog
+        open={qrDialogOpen}
+        onOpenChange={setQrDialogOpen}
+        onSessionChange={setAgentSession}
+      />
+
+      <NewLeadChatDialog
+        open={newLeadChatOpen}
+        onOpenChange={setNewLeadChatOpen}
+        onConversationStarted={handleConversationStarted}
+      />
     </div>
   );
 }

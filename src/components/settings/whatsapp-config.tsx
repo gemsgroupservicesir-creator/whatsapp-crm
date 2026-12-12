@@ -31,6 +31,7 @@ import {
   AccordionContent,
 } from '@/components/ui/accordion';
 import type { WhatsAppConfig as WhatsAppConfigType } from '@/types';
+import { WhatsAppBridgeAdminCard } from './whatsapp-bridge-admin-card';
 
 const MASKED_TOKEN = '••••••••••••••••';
 
@@ -880,6 +881,9 @@ export function WhatsAppConfig() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Multi-Agent WhatsApp Web QR Scan Bridge */}
+        <WhatsAppBridgeAdminCard canEdit={canEditSettings} />
 
         {/* Webhook URL */}
         <Card>

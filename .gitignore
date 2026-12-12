@@ -45,3 +45,11 @@ next-env.d.ts
 
 # supabase
 supabase/.temp/
+
+# persistent whatsapp web bridge runtime state
+wa-bridge/node_modules/
+wa-bridge/sessions/
+wa-bridge/.logs/
+wa-bridge/.env
+wa-bridge/*.log
+

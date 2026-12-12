@@ -11,6 +11,11 @@ import {
   validateSendMessageParams,
   SendMessageError,
 } from '@/lib/whatsapp/send-message'
+import {
+  loadAgentQrSession,
+  sendAgentQrMessageToConversation,
+} from '@/lib/whatsapp/agent-qr'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { isUniqueViolation } from '@/lib/contacts/dedupe'
 import { getT } from '@/lib/i18n/translate'
 
@@ -62,6 +67,7 @@ export async function POST(request: Request) {
       template_message_params,
       interactive_payload,
       reply_to_message_id,
+      sender_mode,
     } = body
 
     if ((!conversationIdInput && !contact_id) || !message_type) {
@@ -152,30 +158,53 @@ export async function POST(request: Request) {
       )
     }
 
-    // Delegate to the shared send core (validates, sends to Meta with
-    // phone-variant retry, persists, pauses active flow runs). Its
-    // `SendMessageError` carries a machine code + HTTP status; the
-    // dashboard maps it to the internal `{ error }` shape.
+    // Route to either the agent's scanned WhatsApp QR session or the workspace
+    // Meta Cloud API. Explicit `sender_mode` always wins; when omitted, an agent
+    // with an active scanned QR session whose preference is `agent_qr` defaults
+    // to their own WhatsApp.
+    let useAgentQr = sender_mode === 'agent_qr'
+    if (sender_mode === undefined) {
+      const qrSession = await loadAgentQrSession(supabase, accountId, userId).catch(
+        () => null
+      )
+      if (
+        qrSession?.status === 'connected' &&
+        qrSession.preferredChannel === 'agent_qr'
+      ) {
+        useAgentQr = true
+      }
+    }
+
+    const sendPayload = {
+      conversationId,
+      messageType: message_type,
+      contentText: content_text,
+      mediaUrl: media_url,
+      filename,
+      templateName: template_name,
+      templateLanguage: template_language,
+      templateParams: template_params,
+      templateMessageParams: template_message_params,
+      interactivePayload: interactive_payload,
+      replyToMessageId: reply_to_message_id,
+      senderId: userId,
+    }
+
     try {
-      const result = await sendMessageToConversation(supabase, accountId, {
-        conversationId,
-        messageType: message_type,
-        contentText: content_text,
-        mediaUrl: media_url,
-        filename,
-        templateName: template_name,
-        templateLanguage: template_language,
-        templateParams: template_params,
-        templateMessageParams: template_message_params,
-        interactivePayload: interactive_payload,
-        replyToMessageId: reply_to_message_id,
-        senderId: userId,
-      })
+      const result = useAgentQr
+        ? await sendAgentQrMessageToConversation(
+            supabaseAdmin(),
+            accountId,
+            userId,
+            sendPayload
+          )
+        : await sendMessageToConversation(supabase, accountId, sendPayload)
 
       return NextResponse.json({
         success: true,
         message_id: result.messageId,
         whatsapp_message_id: result.whatsappMessageId,
+        channel: useAgentQr ? 'agent_qr' : 'cloud_api',
       })
     } catch (err) {
       if (err instanceof SendMessageError) {

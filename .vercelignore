@@ -1,0 +1,8 @@
+node_modules
+.next
+wa-bridge/node_modules
+wa-bridge/sessions
+wa-bridge/.logs
+wa-bridge/.env
+wa-bridge/*.log
+.env.local

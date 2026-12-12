@@ -19,6 +19,7 @@ import type {
 } from "@/types";
 import {
   MessageSquare,
+  MessageSquarePlus,
   ChevronDown,
   UserPlus,
   Check,
@@ -27,6 +28,9 @@ import {
   RefreshCw,
   PanelRightOpen,
   PanelRightClose,
+  QrCode,
+  Smartphone,
+  Wifi,
 } from "lucide-react";
 import { format, isToday, isYesterday, differenceInHours } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
@@ -52,6 +56,10 @@ import { deleteAccountMedia } from "@/lib/storage/upload-media";
 import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
 import { buildReplyPreview } from "./reply-quote";
+import type {
+  AgentSessionPayload,
+  AgentQrChannel,
+} from "@/components/whatsapp/agent-qr-connect-dialog";
 import {
   renderTemplateBody,
   templateHeaderMediaUrl,
@@ -95,6 +103,9 @@ interface MessageThreadProps {
     conversationId: string,
     assignedAgentId: string | null,
   ) => void;
+  agentSession?: AgentSessionPayload | null;
+  onOpenAgentQr?: () => void;
+  onOpenNewChat?: () => void;
   /**
    * On mobile, the thread is shown full-screen with the conversation list
    * hidden. This callback lets the page deselect the active conversation
@@ -186,8 +197,19 @@ export function MessageThread({
   onRefresh,
   contactPanelOpen,
   onToggleContactPanel,
+  agentSession,
+  onOpenAgentQr,
+  onOpenNewChat,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
+  const [senderModeOverride, setSenderModeOverride] =
+    useState<AgentQrChannel | null>(null);
+  const agentQrConnected = agentSession?.session?.status === "connected";
+  const preferredAgentChannel: AgentQrChannel =
+    agentSession?.session?.preferredChannel ?? "agent_qr";
+  const activeSenderMode: AgentQrChannel = agentQrConnected
+    ? (senderModeOverride ?? preferredAgentChannel)
+    : "cloud_api";
   const locale = useLocale();
   const tTimer = useTranslations("Inbox.sessionTimer");
   const tQuote = useTranslations("Inbox.replyQuote");
@@ -603,6 +625,7 @@ export function MessageThread({
             message_type: "text",
             content_text: text,
             reply_to_message_id: replyToId,
+            sender_mode: activeSenderMode,
           }),
         });
 
@@ -628,7 +651,7 @@ export function MessageThread({
         onUpdateMessage(tempId, { status: "failed" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t]
+    [conversation, onNewMessage, onUpdateMessage, t, activeSenderMode]
   );
 
   const handleSendMedia = useCallback(
@@ -669,6 +692,7 @@ export function MessageThread({
             content_text: contentText,
             filename: payload.filename,
             reply_to_message_id: payload.replyToId,
+            sender_mode: activeSenderMode,
           }),
         });
 
@@ -694,7 +718,7 @@ export function MessageThread({
         void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, onNewMessage, onUpdateMessage, t, activeSenderMode],
   );
 
   const handleSendInteractive = useCallback(
@@ -726,6 +750,7 @@ export function MessageThread({
             message_type: "interactive",
             interactive_payload: payload,
             reply_to_message_id: replyToId,
+            sender_mode: activeSenderMode,
           }),
         });
 
@@ -747,7 +772,7 @@ export function MessageThread({
         onUpdateMessage(tempId, { status: "failed" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, onNewMessage, onUpdateMessage, t, activeSenderMode],
   );
 
   const handleStatusChange = useCallback(
@@ -816,6 +841,7 @@ export function MessageThread({
             },
             template_params: values.body,
             content_text: renderedBody,
+            sender_mode: activeSenderMode,
           }),
         });
 
@@ -837,7 +863,7 @@ export function MessageThread({
         onUpdateMessage(tempId, { status: "failed" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, onNewMessage, onUpdateMessage, t, activeSenderMode],
   );
 
   // Build a quick id → Message map so reply quotes can be rendered without
@@ -976,7 +1002,7 @@ export function MessageThread({
   // pattern under the user's eye.
   if (!conversation || !contact) {
     return (
-      <div className={cn("flex flex-1 flex-col items-center justify-center", DOODLE_BG_CLASSES)}>
+      <div className={cn("flex flex-1 flex-col items-center justify-center px-6 text-center", DOODLE_BG_CLASSES)}>
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
           <MessageSquare className="h-8 w-8 text-muted-foreground" />
         </div>
@@ -986,6 +1012,29 @@ export function MessageThread({
         <p className="mt-1 text-xs text-muted-foreground">
           {t("selectConversationHint")}
         </p>
+        {(onOpenNewChat || onOpenAgentQr) && (
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {onOpenNewChat && (
+              <Button size="sm" onClick={onOpenNewChat} className="gap-1.5">
+                <MessageSquarePlus className="h-4 w-4" />
+                Message a Lead
+              </Button>
+            )}
+            {onOpenAgentQr && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onOpenAgentQr}
+                className="gap-1.5"
+              >
+                <QrCode className="h-4 w-4 text-primary" />
+                {agentQrConnected
+                  ? `WhatsApp Connected (${agentSession?.session?.phoneNumber || "QR"})`
+                  : "Scan My WhatsApp QR"}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -1036,18 +1085,91 @@ export function MessageThread({
               {contactHandle(contact)}
             </p>
           </div>
-          {/* Session timer badge — hidden on the narrowest phones so
-              the name + back arrow keep their room. */}
-          <Badge
-            variant="outline"
-            className={cn(
-              "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
-              sessionInfo.expired ? "text-red-400" : "text-primary"
-            )}
-          >
-            <Clock className="h-3 w-3" />
-            {sessionInfo.remaining}
-          </Badge>
+          {/* Session timer badge — hidden when actively replying via agent's scanned WhatsApp. */}
+          {activeSenderMode === "cloud_api" && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
+                sessionInfo.expired ? "text-red-400" : "text-primary"
+              )}
+            >
+              <Clock className="h-3 w-3" />
+              {sessionInfo.remaining}
+            </Badge>
+          )}
+
+          {/* Outbound channel switcher / Scan QR pill */}
+          {agentQrConnected ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger className="ml-1 inline-flex h-7 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-400 hover:bg-emerald-500/20">
+                {activeSenderMode === "agent_qr" ? (
+                  <>
+                    <Smartphone className="h-3 w-3 shrink-0" />
+                    <span className="hidden md:inline">
+                      {agentSession?.session?.phoneNumber || "My WhatsApp"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Wifi className="h-3 w-3 shrink-0" />
+                    <span className="hidden md:inline">Cloud API</span>
+                  </>
+                )}
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="border-border bg-popover">
+                <DropdownMenuItem
+                  onClick={() => setSenderModeOverride("agent_qr")}
+                  className={cn(
+                    "gap-2 text-xs",
+                    activeSenderMode === "agent_qr" && "text-emerald-400"
+                  )}
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>
+                    My WhatsApp ({agentSession?.session?.phoneNumber || "QR"})
+                  </span>
+                  {activeSenderMode === "agent_qr" && (
+                    <Check className="ml-auto h-3.5 w-3.5" />
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setSenderModeOverride("cloud_api")}
+                  className={cn(
+                    "gap-2 text-xs",
+                    activeSenderMode === "cloud_api" && "text-primary"
+                  )}
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  <span>Workspace Cloud API</span>
+                  {activeSenderMode === "cloud_api" && (
+                    <Check className="ml-auto h-3.5 w-3.5" />
+                  )}
+                </DropdownMenuItem>
+                {onOpenAgentQr && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={onOpenAgentQr} className="gap-2 text-xs">
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>Manage My WhatsApp QR</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            onOpenAgentQr && (
+              <button
+                type="button"
+                onClick={onOpenAgentQr}
+                className="ml-1 hidden items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:inline-flex"
+              >
+                <QrCode className="h-3 w-3 text-primary" />
+                <span>Scan My WhatsApp</span>
+              </button>
+            )
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1297,9 +1419,46 @@ export function MessageThread({
       />
 
       {/* Composer */}
+      {activeSenderMode === "agent_qr" ? (
+        <div className="flex items-center justify-between border-t border-emerald-500/20 bg-emerald-500/10 px-4 py-1.5 text-[11px] text-emerald-300">
+          <span className="flex items-center gap-1.5 truncate">
+            <Smartphone className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span>
+              Sending from your scanned WhatsApp (
+              <strong className="font-semibold">
+                {agentSession?.session?.phoneNumber || "QR"}
+              </strong>
+              ) • Free-form messaging enabled
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSenderModeOverride("cloud_api")}
+            className="ml-2 shrink-0 text-[11px] text-emerald-200 underline-offset-2 hover:underline"
+          >
+            Switch to Cloud API
+          </button>
+        </div>
+      ) : (
+        onOpenAgentQr &&
+        !agentQrConnected &&
+        sessionInfo.expired && (
+          <div className="flex items-center justify-between border-t border-border bg-muted/40 px-4 py-1.5 text-[11px] text-muted-foreground">
+            <span>24h Cloud API window expired — link your personal WhatsApp via QR to send free-form replies anytime.</span>
+            <button
+              type="button"
+              onClick={onOpenAgentQr}
+              className="ml-2 shrink-0 font-medium text-primary hover:underline"
+            >
+              Scan QR
+            </button>
+          </div>
+        )
+      )}
+
       <MessageComposer
         conversationId={conversation.id}
-        sessionExpired={sessionInfo.expired}
+        sessionExpired={activeSenderMode === "agent_qr" ? false : sessionInfo.expired}
         onSend={handleSend}
         onSendMedia={handleSendMedia}
         onSendInteractive={handleSendInteractive}

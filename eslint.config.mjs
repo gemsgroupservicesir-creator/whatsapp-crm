@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Vendored minified opus-recorder encoder worker (served statically).
     "public/opus/**",
+    // Standalone Node WhatsApp Web QR bridge microservice (own package.json).
+    "wa-bridge/**",
   ]),
 ]);
 
