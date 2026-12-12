@@ -158,6 +158,15 @@ describe("middleware — timeout and webhook bypass resilience", () => {
     expect(res.headers.get("location")).toBeNull();
   });
 
+  it("bypasses non-whatsapp API routes so Node handlers authenticate directly without Edge stalls", async () => {
+    mockAuthErrorStatus = 504;
+    const res = await middleware(
+      new NextRequest("https://app.test/api/reports/agent", { method: "GET" }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
   it("does not drop a signed-in user to /login if an existing sb- auth cookie is present and auth returns 504", async () => {
     mockUser = null;
     mockAuthErrorStatus = 504;

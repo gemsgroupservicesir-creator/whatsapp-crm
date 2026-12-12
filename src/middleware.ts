@@ -1,16 +1,27 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
-const AUTH_FETCH_TIMEOUT_MS = 3000
-const AUTH_MIDDLEWARE_TIMEOUT_MS = 4000
+const AUTH_FETCH_TIMEOUT_MS = 2800
+const AUTH_MIDDLEWARE_TIMEOUT_MS = 3500
 
 const BYPASS_AUTH_PATHS = [
   '/api/whatsapp/webhook',
   '/api/whatsapp/bridge/webhook',
-  '/api/leads/meta',
-  '/api/automations/cron',
-  '/api/flows/cron',
 ]
+
+function shouldSkipMiddlewareAuth(pathname: string): boolean {
+  if (BYPASS_AUTH_PATHS.some((prefix) => pathname.startsWith(prefix))) {
+    return true
+  }
+  // Every non-WhatsApp /api/* route verifies auth inside its Node handler
+  // (via requireRole / getCurrentAccount / API key / CRON_SECRET). Skipping
+  // duplicate Edge Auth calls here avoids flooding Supabase Auth on parallel
+  // dashboard API fetches while keeping page-navigation session rotation intact.
+  if (pathname.startsWith('/api/') && !pathname.startsWith('/api/whatsapp/')) {
+    return true
+  }
+  return false
+}
 
 function hasSupabaseAuthCookie(request: NextRequest): boolean {
   return request.cookies
@@ -23,38 +34,47 @@ function hasSupabaseAuthCookie(request: NextRequest): boolean {
     )
 }
 
-function fetchWithAuthTimeout(
-  input: RequestInfo | URL,
-  init?: RequestInit
-): Promise<Response> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), AUTH_FETCH_TIMEOUT_MS)
-  if (init?.signal) {
-    if (init.signal.aborted) {
-      clearTimeout(timer)
-      controller.abort()
-    } else {
-      init.signal.addEventListener('abort', () => controller.abort(), {
-        once: true,
-      })
-    }
-  }
-  return fetch(input, {
-    ...init,
-    signal: controller.signal,
-  }).finally(() => clearTimeout(timer))
-}
-
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname
 
-  // Background webhooks and cron endpoints authenticate via HMAC/bridge-key/cron-secret
-  // and carry no Supabase user cookie — skip auth refresh to avoid unnecessary latency.
-  if (BYPASS_AUTH_PATHS.some((prefix) => pathname.startsWith(prefix))) {
+  if (shouldSkipMiddlewareAuth(pathname)) {
     return NextResponse.next({ request })
   }
 
   let supabaseResponse = NextResponse.next({ request })
+  const middlewareDeadline = new AbortController()
+  let middlewareFinished = false
+
+  const fetchWithAuthTimeout = (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> => {
+    if (middlewareFinished || middlewareDeadline.signal.aborted) {
+      return Promise.reject(new DOMException('Middleware deadline passed', 'AbortError'))
+    }
+    const controller = new AbortController()
+    const onDeadline = () => controller.abort()
+    middlewareDeadline.signal.addEventListener('abort', onDeadline, { once: true })
+    const timer = setTimeout(() => controller.abort(), AUTH_FETCH_TIMEOUT_MS)
+
+    if (init?.signal) {
+      if (init.signal.aborted) {
+        clearTimeout(timer)
+        controller.abort()
+      } else {
+        init.signal.addEventListener('abort', () => controller.abort(), {
+          once: true,
+        })
+      }
+    }
+    return fetch(input, {
+      ...init,
+      signal: controller.signal,
+    }).finally(() => {
+      clearTimeout(timer)
+      middlewareDeadline.signal.removeEventListener('abort', onDeadline)
+    })
+  }
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -68,7 +88,10 @@ export async function middleware(request: NextRequest) {
           return request.cookies.getAll()
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) => request.cookies.set(name, value))
+          cookiesToSet.forEach(({ name, value, options }) => {
+            void options
+            request.cookies.set(name, value)
+          })
           supabaseResponse = NextResponse.next({ request })
           cookiesToSet.forEach(({ name, value, options }) =>
             supabaseResponse.cookies.set(name, value, options)
@@ -107,7 +130,9 @@ export async function middleware(request: NextRequest) {
   } catch {
     authTimedOut = true
   } finally {
+    middlewareFinished = true
     if (timeoutId) clearTimeout(timeoutId)
+    middlewareDeadline.abort()
   }
 
   // getUser() transparently refreshes an expired access token, which
@@ -185,6 +210,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff|woff2|css|js)$).*)',
   ],
 }
