@@ -1891,6 +1891,22 @@ async function findOrCreateConversation(
     return { conversation: existingRows[0], created: false }
   }
 
+  // If this contact already corresponds to an assigned Meta lead, route the
+  // newly-created conversation directly to that agent so it lands in their Inbox.
+  let assignedAgentId: string | null = null
+  const { data: assignedLead } = await supabaseAdmin()
+    .from('meta_lead_logs')
+    .select('assigned_to')
+    .eq('account_id', accountId)
+    .eq('contact_id', contactId)
+    .not('assigned_to', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (assignedLead?.assigned_to) {
+    assignedAgentId = assignedLead.assigned_to as string
+  }
+
   // Create new conversation. Same tenancy + audit split as
   // findOrCreateContact above.
   const { data: newConv, error: createError } = await supabaseAdmin()
@@ -1899,6 +1915,7 @@ async function findOrCreateConversation(
       account_id: accountId,
       user_id: configOwnerUserId,
       contact_id: contactId,
+      ...(assignedAgentId ? { assigned_agent_id: assignedAgentId } : {}),
     })
     .select()
     .single()

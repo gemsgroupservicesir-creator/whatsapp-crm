@@ -303,6 +303,16 @@ export async function POST(request: Request) {
       }
     }
 
+    // Look up latest lead for this contact to validate ownership/linking
+    const { data: matchingLead } = await admin
+      .from('meta_lead_logs')
+      .select('id, assigned_to, conversation_id')
+      .eq('account_id', accountId)
+      .eq('contact_id', contactRes.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
     // Resolve or create conversation
     let conversation: {
       id: string;
@@ -319,6 +329,28 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (existingConv) {
+      if (
+        existingConv.assigned_agent_id &&
+        existingConv.assigned_agent_id !== agentUserId &&
+        matchingLead?.assigned_to !== agentUserId
+      ) {
+        const { data: senderProfile } = await admin
+          .from('profiles')
+          .select('account_role')
+          .eq('account_id', accountId)
+          .eq('user_id', agentUserId)
+          .maybeSingle();
+        const isAdminSender =
+          senderProfile?.account_role === 'owner' ||
+          senderProfile?.account_role === 'admin';
+        if (!isAdminSender) {
+          return NextResponse.json({
+            ok: true,
+            skipped: 'owned_by_other_agent',
+            conversationId: existingConv.id,
+          });
+        }
+      }
       conversation = existingConv;
     } else {
       const { data: newConv, error: convInsErr } = await admin
@@ -419,14 +451,6 @@ export async function POST(request: Request) {
     if (!msg.fromMe) {
       convPatch.unread_count = (conversation.unread_count || 0) + 1;
     }
-
-    const { data: matchingLead } = await admin
-      .from('meta_lead_logs')
-      .select('id, assigned_to, conversation_id')
-      .eq('account_id', accountId)
-      .eq('contact_id', contactRes.id)
-      .limit(1)
-      .maybeSingle();
 
     if (!conversation.assigned_agent_id) {
       convPatch.assigned_agent_id = matchingLead?.assigned_to || agentUserId;

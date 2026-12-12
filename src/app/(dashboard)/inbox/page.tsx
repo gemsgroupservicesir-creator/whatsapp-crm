@@ -5,10 +5,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import {
-  CONVERSATION_SELECT,
-  normalizeConversation,
-} from "@/lib/inbox/conversations";
 import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
 import { useRealtime } from "@/hooks/use-realtime";
 import { ConversationList } from "@/components/inbox/conversation-list";
@@ -55,7 +51,9 @@ function InboxPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, accountRole } = useAuth();
-  const isAgentOnly = accountRole === "agent";
+  const canViewAllConversations =
+    accountRole === "owner" || accountRole === "admin";
+  const currentUserId = user?.id ?? null;
   const deepLinkConvId = searchParams.get("c");
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -169,39 +167,35 @@ function InboxPageInner() {
     if (hydratingConvIdsRef.current.has(convId)) return;
     hydratingConvIdsRef.current.add(convId);
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .eq("id", convId)
-        .maybeSingle();
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields
-        // explicitly so the console message isn't just `{}`.
-        console.error("Failed to hydrate conversation:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
-        return;
-      }
-      if (!data) return;
-      const fetched = normalizeConversation(data);
-      if (isAgentOnly && user?.id && fetched.assigned_agent_id && fetched.assigned_agent_id !== user.id) {
+      const res = await fetch(
+        `/api/inbox/conversations?id=${encodeURIComponent(convId)}`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) return;
+      const json = await res.json().catch(() => null);
+      const fetched = json?.conversation as Conversation | null | undefined;
+      if (!fetched) return;
+      const resolvedRole =
+        typeof json?.userRole === "string" ? json.userRole : accountRole;
+      const resolvedUserId =
+        typeof json?.currentUserId === "string"
+          ? json.currentUserId
+          : currentUserId;
+      const canViewAll =
+        resolvedRole === "owner" || resolvedRole === "admin";
+      if (!canViewAll && (!resolvedUserId || fetched.assigned_agent_id !== resolvedUserId)) {
         return;
       }
       setConversations((prev) => {
         const existing = prev.find((c) => c.id === fetched.id);
         if (existing) {
-          // Already in state — keep its fields (a realtime UPDATE may
-          // have landed while the fetch was in flight and patched
-          // last_message_text / unread_count to fresher values than
-          // the row we just read). Only backfill `contact`, which the
-          // realtime payloads never carry.
           return prev.map((c) =>
             c.id === fetched.id
-              ? { ...c, contact: c.contact ?? fetched.contact }
+              ? {
+                  ...c,
+                  contact: c.contact ?? fetched.contact,
+                  assigned_agent: fetched.assigned_agent ?? c.assigned_agent,
+                }
               : c,
           );
         }
@@ -210,7 +204,7 @@ function InboxPageInner() {
     } finally {
       hydratingConvIdsRef.current.delete(convId);
     }
-  }, [isAgentOnly, user?.id]);
+  }, [accountRole, currentUserId]);
 
   // Check WhatsApp connection status on mount
   useEffect(() => {
@@ -324,7 +318,10 @@ function InboxPageInner() {
     }) => {
       const conv = event.new;
 
-      if (isAgentOnly && user?.id && conv.assigned_agent_id && conv.assigned_agent_id !== user.id) {
+      if (
+        !canViewAllConversations &&
+        (!currentUserId || conv.assigned_agent_id !== currentUserId)
+      ) {
         setConversations((prev) => prev.filter((c) => c.id !== conv.id));
         if (activeConversation?.id === conv.id) {
           setActiveConversation(null);
@@ -351,11 +348,6 @@ function InboxPageInner() {
 
       if (event.eventType === "UPDATE") {
         if (knownConvIdsRef.current.has(conv.id)) {
-          // If this UPDATE is for the conv the user is currently viewing,
-          // suppress the incoming unread_count — the user is reading it
-          // RIGHT NOW, so any positive value would just flicker the badge
-          // back on for the ~100ms it takes for the reset effect's server
-          // UPDATE to round-trip. Non-active convs take the value as-is.
           const isActive = activeConversation?.id === conv.id;
           setConversations((prev) =>
             prev.map((c) =>
@@ -369,10 +361,6 @@ function InboxPageInner() {
             ),
           );
         } else {
-          // UPDATE arrived before the INSERT (or after a missed INSERT)
-          // — fetch the row so it surfaces with its contact joined. The
-          // patch contained in `conv` will already be reflected in what
-          // the hydrate fetch returns.
           hydrateConversation(conv.id);
         }
 
@@ -384,7 +372,7 @@ function InboxPageInner() {
         }
       }
     },
-    [activeConversation, hydrateConversation, isAgentOnly, user?.id]
+    [activeConversation, hydrateConversation, canViewAllConversations, currentUserId]
   );
 
   // Subscribe to realtime. The `isConnected` flag below feeds the

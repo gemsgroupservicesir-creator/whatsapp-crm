@@ -3,15 +3,25 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import {
-  CONVERSATION_SELECT,
-  matchesContactFilters,
-  normalizeConversations,
-} from "@/lib/inbox/conversations";
+import { matchesContactFilters } from "@/lib/inbox/conversations";
 import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
-import type { Conversation, ConversationStatus, Tag } from "@/types";
-import { Search, ChevronDown, X, QrCode, MessageSquarePlus, Smartphone, Phone } from "lucide-react";
+import type {
+  Conversation,
+  ConversationAssignedAgent,
+  ConversationStatus,
+  Tag,
+} from "@/types";
+import {
+  Search,
+  ChevronDown,
+  X,
+  QrCode,
+  MessageSquarePlus,
+  Smartphone,
+  Phone,
+  UserCheck,
+} from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
@@ -31,12 +41,6 @@ interface ConversationListProps {
   onSelect: (conversation: Conversation) => void;
   conversations: Conversation[];
   onConversationsLoaded: (conversations: Conversation[]) => void;
-  /**
-   * Increment to force the fetch effect below to refire. The parent
-   * bumps this on realtime reconnect / tab visibility → visible so the
-   * list catches up on any events sent while the WS was disconnected
-   * or the tab was throttled. Optional so existing callers keep working.
-   */
   resyncToken?: number;
   initialFilter?: InboxFilter;
   onOpenNewChat?: () => void;
@@ -50,7 +54,6 @@ const STATUS_COLORS: Record<ConversationStatus, string> = {
   pending: "bg-amber-500",
   closed: "bg-muted-foreground",
 };
-
 
 export function ConversationList({
   activeConversationId,
@@ -66,8 +69,15 @@ export function ConversationList({
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
   const { user, accountRole } = useAuth();
-  const isAgentOnly = accountRole === "agent";
-  const currentUserId = user?.id ?? null;
+
+  const [serverRole, setServerRole] = useState<string | null>(null);
+  const [serverUserId, setServerUserId] = useState<string | null>(null);
+  const [agents, setAgents] = useState<ConversationAssignedAgent[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("all");
+
+  const effectiveRole = serverRole ?? accountRole;
+  const effectiveUserId = serverUserId ?? user?.id ?? null;
+  const canViewAll = effectiveRole === "owner" || effectiveRole === "admin";
 
   const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => {
     const opts: { label: string; value: InboxFilter }[] = [
@@ -80,8 +90,8 @@ export function ConversationList({
       { label: t("filterPending"), value: "pending" },
       { label: t("filterClosed"), value: "closed" },
     ];
-    return isAgentOnly ? opts.filter((o) => o.value !== "unassigned") : opts;
-  }, [t, isAgentOnly]);
+    return canViewAll ? opts : opts.filter((o) => o.value !== "unassigned");
+  }, [t, canViewAll]);
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<InboxFilter>(initialFilter);
@@ -92,68 +102,57 @@ export function ConversationList({
     return () => window.clearInterval(id);
   }, []);
   const [loading, setLoading] = useState(true);
-  // Contact-based filters (issue #272). Tags use OR logic (a conversation
-  // matches if its contact carries any selected tag), consistent with
-  // Broadcast audience filtering. Company is an exact match on the field.
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
 
-  // Keep the latest callback in a ref so the fetch effect below can
-  // have a stable, empty-dep identity. Previously the fetch useCallback
-  // depended on `onConversationsLoaded`, which depends on the parent's
-  // `deepLinkConvId` — so every URL change (including one the parent
-  // triggered via router.replace after a click) caused a fresh
-  // conversations fetch. That extra refetch was the trigger for the
-  // deep-link auto-select running a second time and wiping the active
-  // thread's messages.
-  // Mutation lives in an effect (not render) per React 19's refs rule;
-  // the fetch runs once on mount so it's fine to read the slightly
-  // older value — the very next render updates the ref for any
-  // subsequent async completion.
   const onConversationsLoadedRef = useRef(onConversationsLoaded);
   useEffect(() => {
     onConversationsLoadedRef.current = onConversationsLoaded;
   });
 
   useEffect(() => {
-    const supabase = createClient();
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
-
-      if (cancelled) return;
-
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields explicitly
-        console.error("Failed to fetch conversations:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
+      try {
+        const res = await fetch("/api/inbox/conversations", {
+          cache: "no-store",
         });
-        setLoading(false);
-        return;
-      }
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
 
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
-      setLoading(false);
+        if (!res.ok || !data) {
+          console.error("Failed to fetch conversations:", data?.error || res.status);
+          setLoading(false);
+          return;
+        }
+
+        if (typeof data.userRole === "string") setServerRole(data.userRole);
+        if (typeof data.currentUserId === "string") {
+          setServerUserId(data.currentUserId);
+        }
+        if (Array.isArray(data.agents)) {
+          setAgents(data.agents);
+        }
+
+        onConversationsLoadedRef.current(
+          Array.isArray(data.conversations) ? data.conversations : []
+        );
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Failed to fetch conversations:", err);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     })();
 
     return () => {
       cancelled = true;
     };
-    // `resyncToken` is included so the parent can force a refetch when
-    // the realtime channel reconnects or the tab regains focus — catches
-    // up on any events sent while the WS was disconnected or throttled.
   }, [resyncToken]);
 
-  // Tag definitions for the filter picker — loaded once so labels/colours
-  // stay stable regardless of which conversations happen to be loaded.
   useEffect(() => {
     const supabase = createClient();
     let cancelled = false;
@@ -166,9 +165,6 @@ export function ConversationList({
     };
   }, []);
 
-  // Company options are derived from the loaded conversations — there's no
-  // separate companies table, and only companies with a live conversation
-  // are worth offering as an inbox filter.
   const companies = useMemo(() => {
     const set = new Set<string>();
     for (const c of conversations) {
@@ -187,13 +183,20 @@ export function ConversationList({
   const filtered = useMemo(() => {
     let result = applyInboxFilter(conversations, filter, now);
 
-    if (isAgentOnly && currentUserId) {
-      result = result.filter(
-        (c) => !c.assigned_agent_id || c.assigned_agent_id === currentUserId
+    // Fail-closed isolation: non-admins ONLY ever see conversations explicitly
+    // assigned to their user ID (never null/unassigned or other agents).
+    if (!canViewAll) {
+      result = result.filter((c) =>
+        Boolean(effectiveUserId && c.assigned_agent_id === effectiveUserId)
       );
+    } else if (selectedAgentId !== "all") {
+      if (selectedAgentId === "unassigned") {
+        result = result.filter((c) => !c.assigned_agent_id);
+      } else {
+        result = result.filter((c) => c.assigned_agent_id === selectedAgentId);
+      }
     }
 
-    // Contact-based filters (tags via OR logic, exact company match).
     if (selectedTagIds.length > 0 || selectedCompany !== null) {
       result = result.filter((c) =>
         matchesContactFilters(c, {
@@ -211,17 +214,29 @@ export function ConversationList({
         const phone = c.contact?.phone?.toLowerCase() ?? "";
         const phoneDigits = phone.replace(/\D/g, "");
         const lastMsg = c.last_message_text?.toLowerCase() ?? "";
+        const agentName = c.assigned_agent?.fullName?.toLowerCase() ?? "";
         return (
           name.includes(q) ||
           phone.includes(q) ||
           (qDigits.length >= 3 && phoneDigits.includes(qDigits)) ||
-          lastMsg.includes(q)
+          lastMsg.includes(q) ||
+          (canViewAll && agentName.includes(q))
         );
       });
     }
 
     return result;
-  }, [conversations, filter, isAgentOnly, currentUserId, now, search, selectedTagIds, selectedCompany]);
+  }, [
+    conversations,
+    filter,
+    canViewAll,
+    effectiveUserId,
+    selectedAgentId,
+    now,
+    search,
+    selectedTagIds,
+    selectedCompany,
+  ]);
 
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
@@ -232,9 +247,13 @@ export function ConversationList({
   const clearContactFilters = useCallback(() => {
     setSelectedTagIds([]);
     setSelectedCompany(null);
+    setSelectedAgentId("all");
   }, []);
 
-  const hasContactFilters = selectedTagIds.length > 0 || selectedCompany !== null;
+  const hasContactFilters =
+    selectedTagIds.length > 0 ||
+    selectedCompany !== null ||
+    (canViewAll && selectedAgentId !== "all");
 
   const handleSearchChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -251,11 +270,14 @@ export function ConversationList({
   );
 
   const activeFilter = FILTER_OPTIONS.find((o) => o.value === filter);
+  const selectedAgentLabel =
+    selectedAgentId === "all"
+      ? "All Agents"
+      : selectedAgentId === "unassigned"
+        ? "Unassigned"
+        : agents.find((a) => a.userId === selectedAgentId)?.fullName || "Agent";
 
   return (
-    // w-full on mobile so the list occupies the whole viewport when it's
-    // the single pane showing; fixed 320px on desktop where it shares the
-    // row with the thread + contact sidebar.
     <div className="flex h-full w-full flex-col border-r border-border bg-card lg:w-80">
       {/* Search + Quick Actions + Filter */}
       <div className="space-y-2 border-b border-border p-3">
@@ -321,13 +343,10 @@ export function ConversationList({
         <div className="flex flex-wrap items-center gap-1">
           <DropdownMenu>
             <DropdownMenuTrigger className="inline-flex items-center justify-center h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground rounded-md hover:bg-muted">
-                {activeFilter?.label ?? t("filterAll")}
-                <ChevronDown className="h-3 w-3" />
+              {activeFilter?.label ?? t("filterAll")}
+              <ChevronDown className="h-3 w-3" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className="border-border bg-popover"
-            >
+            <DropdownMenuContent align="start" className="border-border bg-popover">
               {FILTER_OPTIONS.map((opt) => (
                 <DropdownMenuItem
                   key={opt.value}
@@ -344,6 +363,69 @@ export function ConversationList({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {canViewAll && agents.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className={cn(
+                  "inline-flex max-w-40 items-center justify-center h-7 gap-1 px-2 text-xs rounded-md hover:bg-muted",
+                  selectedAgentId !== "all"
+                    ? "text-primary font-medium"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <UserCheck className="h-3 w-3 shrink-0" />
+                <span className="truncate">{selectedAgentLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="max-h-64 w-60 border-border bg-popover"
+              >
+                <DropdownMenuItem
+                  onClick={() => setSelectedAgentId("all")}
+                  className={cn(
+                    "text-sm",
+                    selectedAgentId === "all"
+                      ? "text-primary"
+                      : "text-popover-foreground"
+                  )}
+                >
+                  All Agents ({conversations.length})
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setSelectedAgentId("unassigned")}
+                  className={cn(
+                    "text-sm",
+                    selectedAgentId === "unassigned"
+                      ? "text-primary"
+                      : "text-popover-foreground"
+                  )}
+                >
+                  Unassigned
+                </DropdownMenuItem>
+                {agents.map((ag) => (
+                  <DropdownMenuItem
+                    key={ag.userId}
+                    onClick={() => setSelectedAgentId(ag.userId)}
+                    className={cn(
+                      "flex items-center justify-between gap-2 text-sm",
+                      selectedAgentId === ag.userId
+                        ? "text-primary"
+                        : "text-popover-foreground"
+                    )}
+                  >
+                    <span className="truncate">{ag.fullName}</span>
+                    {ag.whatsappPhone && (
+                      <span className="shrink-0 font-mono text-[10px] text-emerald-500">
+                        {ag.whatsappPhone}
+                      </span>
+                    )}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           {tags.length > 0 && (
             <DropdownMenu>
@@ -367,19 +449,19 @@ export function ConversationList({
                 align="start"
                 className="max-h-64 w-56 border-border bg-popover"
               >
-                {tags.map((t) => (
+                {tags.map((tag) => (
                   <DropdownMenuCheckboxItem
-                    key={t.id}
-                    checked={selectedTagIds.includes(t.id)}
-                    onCheckedChange={() => toggleTag(t.id)}
+                    key={tag.id}
+                    checked={selectedTagIds.includes(tag.id)}
+                    onCheckedChange={() => toggleTag(tag.id)}
                     className="text-sm text-popover-foreground"
                   >
                     <span className="flex items-center gap-2">
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: t.color }}
+                        style={{ backgroundColor: tag.color }}
                       />
-                      <span className="truncate">{t.name}</span>
+                      <span className="truncate">{tag.name}</span>
                     </span>
                   </DropdownMenuCheckboxItem>
                 ))}
@@ -436,6 +518,15 @@ export function ConversationList({
 
         {hasContactFilters && (
           <div className="flex flex-wrap items-center gap-1">
+            {canViewAll && selectedAgentId !== "all" && (
+              <button
+                onClick={() => setSelectedAgentId("all")}
+                className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary hover:bg-primary/20"
+              >
+                <span className="max-w-28 truncate">{selectedAgentLabel}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
             {selectedTagIds.map((id) => {
               const tag = tagsById.get(id);
               return (
@@ -472,12 +563,6 @@ export function ConversationList({
         )}
       </div>
 
-      {/* Conversation Items.
-          `min-h-0` is load-bearing: a flex child defaults to
-          min-height:auto, so without it this ScrollArea grows to fit
-          every conversation instead of shrinking to the remaining
-          space — the list then overflows and gets clipped by the
-          parent's overflow-hidden with no scrollbar (issue #229). */}
       <ScrollArea className="min-h-0 flex-1">
         {loading ? (
           <div className="flex items-center justify-center py-12">
@@ -494,6 +579,7 @@ export function ConversationList({
                 key={conv.id}
                 conversation={conv}
                 isActive={conv.id === activeConversationId}
+                showAgentOwner={canViewAll}
                 onSelect={handleSelect}
                 t={t}
               />
@@ -508,6 +594,7 @@ export function ConversationList({
 interface ConversationItemProps {
   conversation: Conversation;
   isActive: boolean;
+  showAgentOwner: boolean;
   onSelect: (conversation: Conversation) => void;
   t: ReturnType<typeof useTranslations>;
 }
@@ -515,6 +602,7 @@ interface ConversationItemProps {
 function ConversationItem({
   conversation,
   isActive,
+  showAgentOwner,
   onSelect,
   t,
 }: ConversationItemProps) {
@@ -542,7 +630,6 @@ function ConversationItem({
         isActive && "border-l-2 border-primary bg-muted/70"
       )}
     >
-      {/* Avatar */}
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
         {contact?.avatar_url ? (
           <img
@@ -555,7 +642,6 @@ function ConversationItem({
         )}
       </div>
 
-      {/* Content */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-sm font-medium text-foreground">
@@ -563,10 +649,22 @@ function ConversationItem({
           </span>
           <span className="shrink-0 text-[10px] text-muted-foreground">{timeAgo}</span>
         </div>
-        {contact?.phone && contact.name && contact.name !== contact.phone && (
-          <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-emerald-600 dark:text-emerald-400">
-            <Phone className="h-2.5 w-2.5 shrink-0" />
-            <span className="truncate">{contact.phone}</span>
+        {contact?.phone && (
+          <div className="mt-0.5 flex items-center justify-between gap-1.5">
+            <p className="flex min-w-0 items-center gap-1 truncate text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+              <Phone className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{contact.phone}</span>
+            </p>
+            {showAgentOwner && (
+              <span className="shrink-0 truncate max-w-28 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                {conversation.assigned_agent?.fullName || "Unassigned"}
+              </span>
+            )}
+          </div>
+        )}
+        {!contact?.phone && showAgentOwner && (
+          <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+            {conversation.assigned_agent?.fullName || "Unassigned"}
           </p>
         )}
         <div className="mt-0.5 flex items-center justify-between gap-2">

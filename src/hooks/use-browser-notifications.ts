@@ -4,6 +4,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
+import { useAuth } from "@/hooks/use-auth";
 import type { Message } from "@/types";
 import {
   DEFAULT_NOTIFICATION_LABELS,
@@ -52,6 +53,8 @@ export function useBrowserNotifications(): void {
   const enabled = useBrowserNotifyPref();
   const router = useRouter();
   const t = useTranslations("Settings.browserNotifications.labels");
+  const { user, canManageMembers } = useAuth();
+  const currentUserId = user?.id ?? null;
 
   // Translated labels, read inside the async Realtime callback. Kept in
   // a ref (assigned in an effect, not during render) so a locale change
@@ -81,14 +84,19 @@ export function useBrowserNotifications(): void {
     let cancelled = false;
 
     const notify = async (msg: Message) => {
-      // One small select to put the contact's name in the title. A
-      // failure here just means the generic fallback title.
+      // Verify conversation access under RLS and check assigned_agent_id.
+      // If null/forbidden or owned by another agent, stay silent for privacy.
       const { data } = await supabase
         .from("conversations")
-        .select("contact:contacts(name, wa_username, phone)")
+        .select("assigned_agent_id, contact:contacts(name, wa_username, phone)")
         .eq("id", msg.conversation_id)
         .maybeSingle();
-      if (cancelled) return;
+      if (cancelled || !data) return;
+      const assignedAgentId = (data as { assigned_agent_id?: string | null })
+        .assigned_agent_id;
+      if (!canManageMembers && (!currentUserId || assignedAgentId !== currentUserId)) {
+        return;
+      }
 
       const contact = (data as {
         contact?: { name?: string | null; wa_username?: string | null; phone?: string | null } | null;
@@ -147,5 +155,5 @@ export function useBrowserNotifications(): void {
       cancelled = true;
       supabase.removeChannel(channel);
     };
-  }, [enabled, router]);
+  }, [enabled, router, canManageMembers, currentUserId]);
 }
