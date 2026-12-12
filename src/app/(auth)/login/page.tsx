@@ -58,13 +58,40 @@ function LoginPageInner() {
     setError(null);
     setLoading(true);
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    let signInError: unknown = null;
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      signInError = error;
+    } catch (err) {
+      signInError = err;
+    }
 
-    if (error) {
-      setError(error.message);
+    if (signInError) {
+      const msg =
+        signInError &&
+        typeof signInError === "object" &&
+        "message" in signInError &&
+        typeof signInError.message === "string"
+          ? signInError.message.trim()
+          : "";
+      const status =
+        signInError &&
+        typeof signInError === "object" &&
+        "status" in signInError &&
+        typeof signInError.status === "number"
+          ? signInError.status
+          : undefined;
+      const isGatewayTimeout =
+        (status !== undefined && status >= 500) ||
+        !msg ||
+        msg === "{}" ||
+        /504|522|524|timeout|timed out|failed to fetch|networkerror|unexpected token|abort/i.test(
+          msg,
+        );
+      setError(isGatewayTimeout ? t("serviceTimeout") : msg);
       setLoading(false);
       return;
     }

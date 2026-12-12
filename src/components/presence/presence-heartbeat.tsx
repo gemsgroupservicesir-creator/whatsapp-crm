@@ -35,7 +35,10 @@ export function PresenceHeartbeat() {
 
     const supabase = createClient();
     let cancelled = false;
+    let inFlight = false;
     let lastBeatAt = 0;
+    let consecutiveFailures = 0;
+    let nextRetryAt = 0;
     lastActivityRef.current = Date.now();
 
     const markActive = () => {
@@ -49,20 +52,43 @@ export function PresenceHeartbeat() {
     };
 
     const beat = async () => {
-      if (cancelled) return;
-      // Coalesce bursts: a tab refocus fires visibilitychange AND focus
-      // together, so skip a beat within 1s of the last to avoid two RPCs
-      // in the same frame. The 30s interval is never affected.
+      if (cancelled || inFlight) return;
+      // Coalesce bursts and respect backoff after RPC timeouts so we don't
+      // pile connections onto a degraded database pool.
       const t = Date.now();
+      if (t < nextRetryAt) return;
       if (t - lastBeatAt < 1_000) return;
       lastBeatAt = t;
-      const { error } = await supabase.rpc("touch_presence", {
-        p_status: currentStatus(),
-      });
-      if (error && !cancelled) {
-        // Non-fatal: presence is best-effort. Log as warning once so dev overlay
-        // doesn't block the screen while keeping it visible in the console.
-        console.warn("[PresenceHeartbeat] touch_presence failed:", error.message);
+      inFlight = true;
+      try {
+        const { error } = await supabase.rpc("touch_presence", {
+          p_status: currentStatus(),
+        });
+        if (error) {
+          consecutiveFailures = Math.min(consecutiveFailures + 1, 4);
+          nextRetryAt =
+            Date.now() + Math.min(HEARTBEAT_MS * 2 ** consecutiveFailures, 300_000);
+          if (!cancelled) {
+            // Non-fatal: presence is best-effort. Log as warning so dev overlay
+            // doesn't block the screen while keeping it visible in the console.
+            console.warn("[PresenceHeartbeat] touch_presence failed:", error.message);
+          }
+          return;
+        }
+        consecutiveFailures = 0;
+        nextRetryAt = 0;
+      } catch (err) {
+        consecutiveFailures = Math.min(consecutiveFailures + 1, 4);
+        nextRetryAt =
+          Date.now() + Math.min(HEARTBEAT_MS * 2 ** consecutiveFailures, 300_000);
+        if (!cancelled) {
+          console.warn(
+            "[PresenceHeartbeat] touch_presence threw:",
+            err instanceof Error ? err.message : String(err),
+          );
+        }
+      } finally {
+        inFlight = false;
       }
     };
 
