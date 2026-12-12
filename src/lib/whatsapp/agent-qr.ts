@@ -77,7 +77,8 @@ export interface BridgeHealthResult {
 export const BRIDGE_CONFIG_FIELD = '__wa_bridge_config__';
 export const AGENT_QR_FIELD_PREFIX = '__wa_agent_session_';
 
-const BRIDGE_FETCH_TIMEOUT_MS = 12_000;
+const BRIDGE_FETCH_TIMEOUT_MS = 7_000;
+const BRIDGE_HEALTH_TIMEOUT_MS = 3_500;
 
 export function agentSessionFieldName(userId: string): string {
   return `${AGENT_QR_FIELD_PREFIX}${userId}__`;
@@ -429,10 +430,11 @@ function bridgeHeaders(cfg: BridgeConfig): Record<string, string> {
 async function fetchBridgeJson<T = Record<string, unknown>>(
   cfg: BridgeConfig,
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  timeoutMs: number = BRIDGE_FETCH_TIMEOUT_MS
 ): Promise<{ ok: boolean; status: number; data: T; text: string }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), BRIDGE_FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${cfg.bridgeUrl}${path}`, {
       ...init,
@@ -453,6 +455,13 @@ async function fetchBridgeJson<T = Record<string, unknown>>(
       }
     }
     return { ok: res.ok, status: res.status, data, text };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(
+        `WhatsApp QR bridge timed out after ${Math.round(timeoutMs / 1000)}s (tunnel may be reconnecting)`
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -472,7 +481,8 @@ export async function checkBridgeHealth(
     const res = await fetchBridgeJson<{ ok?: boolean; activeSessions?: number }>(
       cfg,
       healthPath,
-      { method: 'GET' }
+      { method: 'GET' },
+      BRIDGE_HEALTH_TIMEOUT_MS
     );
     const latencyMs = Date.now() - start;
     if (!res.ok) {

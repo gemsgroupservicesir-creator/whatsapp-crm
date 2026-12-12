@@ -9,6 +9,7 @@ import { sendLeadFollowUpEmail } from '@/lib/email/follow-up';
 import { loadEmailConfig } from '@/lib/email/config';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function getAdminClient() {
   return createAdminClient(

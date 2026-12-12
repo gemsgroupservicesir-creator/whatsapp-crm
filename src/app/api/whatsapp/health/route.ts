@@ -11,6 +11,8 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 
 const CACHE_HEADERS = { 'Cache-Control': 'private, max-age=300' }
 
+export const maxDuration = 60
+
 function reply(body: PhoneHealth) {
   return NextResponse.json(body, { headers: CACHE_HEADERS })
 }

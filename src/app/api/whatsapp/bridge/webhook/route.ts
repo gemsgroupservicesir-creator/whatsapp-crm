@@ -15,6 +15,7 @@ import {
 } from '@/lib/whatsapp/agent-qr';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const CHAT_MEDIA_BUCKET = 'chat-media';
 

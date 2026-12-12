@@ -11,6 +11,7 @@ import {
 } from '@/lib/whatsapp/phone-utils';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function toPlusE164(raw: string | null | undefined): string | null {
   if (!raw) return null;

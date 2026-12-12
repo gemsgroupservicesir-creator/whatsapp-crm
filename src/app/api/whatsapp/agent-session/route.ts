@@ -16,6 +16,7 @@ import {
 } from '@/lib/whatsapp/agent-qr';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function resolveWebhookUrl(request: Request): string {
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');

@@ -11,6 +11,8 @@ import {
   type AgentDailyReport,
 } from '@/lib/reports/agent-reports';
 
+export const maxDuration = 60;
+
 export async function GET(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
