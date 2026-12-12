@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   generateDailyAiTasksForAccount,
 } from '@/lib/reports/ai-task-assigner';
@@ -8,6 +9,7 @@ import { getTodayDateString } from '@/lib/reports/agent-reports';
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
+    const admin = supabaseAdmin();
     const body = await req.json().catch(() => ({}));
 
     const date = body.date || getTodayDateString();
@@ -20,7 +22,7 @@ export async function POST(req: NextRequest) {
     }
 
     const plans = await generateDailyAiTasksForAccount(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       date,
       targetAgentId

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAgentDailyReport,
   loadAllAgentDailyReportsForDate,
@@ -13,6 +14,7 @@ import {
 export async function GET(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
+    const admin = supabaseAdmin();
     const { searchParams } = new URL(req.url);
 
     const dateParam = searchParams.get('date') || getTodayDateString();
@@ -21,7 +23,7 @@ export async function GET(req: NextRequest) {
     const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
 
     // Fetch caller profile
-    const { data: callerProfile } = await ctx.supabase
+    const { data: callerProfile } = await admin
       .from('profiles')
       .select('user_id, full_name, email, avatar_url, account_role')
       .eq('user_id', ctx.userId)
@@ -30,7 +32,7 @@ export async function GET(req: NextRequest) {
     const callerName = callerProfile?.full_name || callerProfile?.email?.split('@')[0] || 'Counselor';
 
     // Fetch all account members for roster/selection
-    const { data: rawMembers } = await ctx.supabase
+    const { data: rawMembers } = await admin
       .from('profiles')
       .select('user_id, full_name, email, avatar_url, account_role')
       .eq('account_id', ctx.accountId)
@@ -56,7 +58,7 @@ export async function GET(req: NextRequest) {
     if (targetAgentId === 'all') {
       // Load all daily reports for date
       const allReportsList = await loadAllAgentDailyReportsForDate(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         dateParam
       );
@@ -67,14 +69,14 @@ export async function GET(req: NextRequest) {
 
       // Load all notes across agents for this date
       const allNotes = await loadAgentNotesForDate(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         dateParam
       );
 
       // Caller's own report for personal clock in/out header bar
       let callerReport = await loadAgentDailyReport(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         ctx.userId,
         dateParam
@@ -116,7 +118,7 @@ export async function GET(req: NextRequest) {
     };
 
     let report = await loadAgentDailyReport(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       targetAgentId,
       dateParam
@@ -135,7 +137,7 @@ export async function GET(req: NextRequest) {
 
     // Dynamically compute system metrics
     const metrics = await computeAgentSystemMetrics(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       targetAgentId,
       targetMember.fullName,
@@ -145,7 +147,7 @@ export async function GET(req: NextRequest) {
 
     // Load notes added by this agent on this date
     const notes = await loadAgentNotesForDate(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       dateParam,
       targetAgentId,
@@ -157,7 +159,7 @@ export async function GET(req: NextRequest) {
     if (ctx.userId !== targetAgentId) {
       callerReport =
         (await loadAgentDailyReport(
-          ctx.supabase,
+          admin,
           ctx.accountId,
           ctx.userId,
           dateParam

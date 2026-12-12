@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAgentDailyReport,
   saveAgentDailyReport,
@@ -20,6 +21,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const admin = supabaseAdmin();
     const body = await req.json();
     const { agentId, date = getTodayDateString(), status, feedback } = body;
 
@@ -34,7 +36,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: adminProfile } = await ctx.supabase
+    const { data: adminProfile } = await admin
       .from('profiles')
       .select('full_name, email')
       .eq('user_id', ctx.userId)
@@ -43,7 +45,7 @@ export async function POST(req: NextRequest) {
     const adminName = adminProfile?.full_name || adminProfile?.email?.split('@')[0] || 'Administrator';
 
     // Target agent profile
-    const { data: targetProfile } = await ctx.supabase
+    const { data: targetProfile } = await admin
       .from('profiles')
       .select('full_name, email, account_role')
       .eq('user_id', agentId)
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
     const agentName = targetProfile?.full_name || targetProfile?.email?.split('@')[0] || 'Counselor';
 
     let report = await loadAgentDailyReport(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       agentId,
       date
@@ -78,11 +80,11 @@ export async function POST(req: NextRequest) {
     };
 
     report.admin_review = review;
-    await saveAgentDailyReport(ctx.supabase, ctx.accountId, agentId, report);
+    await saveAgentDailyReport(admin, ctx.accountId, agentId, report);
 
     // Notify the agent in-app
     try {
-      await ctx.supabase.from('notifications').insert({
+      await admin.from('notifications').insert({
         account_id: ctx.accountId,
         user_id: agentId,
         type: 'agent_report_review',

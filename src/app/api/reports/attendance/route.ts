@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAttendanceHistory,
   buildDailyAttendanceRegister,
@@ -11,6 +12,7 @@ import {
 export async function GET(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
+    const admin = supabaseAdmin();
     const { searchParams } = new URL(req.url);
 
     const today = getTodayDateString();
@@ -31,7 +33,7 @@ export async function GET(req: NextRequest) {
     const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
 
     // Roster query
-    const { data: rawMembers } = await ctx.supabase
+    const { data: rawMembers } = await admin
       .from('profiles')
       .select('user_id, full_name, email, avatar_url, account_role')
       .eq('account_id', ctx.accountId)
@@ -60,7 +62,7 @@ export async function GET(req: NextRequest) {
 
     // Fetch reports across date range
     const reports = await loadAttendanceHistory(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       startDate,
       endDate,
@@ -68,7 +70,7 @@ export async function GET(req: NextRequest) {
     );
 
     // Fetch notes across date range for accurate count
-    const { data: rawLeads } = await ctx.supabase
+    const { data: rawLeads } = await admin
       .from('meta_lead_logs')
       .select('assigned_to, notes, created_at')
       .eq('account_id', ctx.accountId)

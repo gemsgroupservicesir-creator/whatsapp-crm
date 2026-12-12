@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAgentDailyReport,
   saveAgentDailyReport,
@@ -13,7 +14,8 @@ import {
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
-    const body = await req.json();
+    const admin = supabaseAdmin();
+    const body = await req.json().catch(() => ({}));
 
     const { type, date = getTodayDateString() } = body;
 
@@ -24,7 +26,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: profile } = await ctx.supabase
+    const { data: profile } = await admin
       .from('profiles')
       .select('full_name, email, account_role')
       .eq('user_id', ctx.userId)
@@ -33,7 +35,7 @@ export async function POST(req: NextRequest) {
     const agentName = profile?.full_name || profile?.email?.split('@')[0] || 'Counselor';
 
     let report = await loadAgentDailyReport(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       ctx.userId,
       date
@@ -70,10 +72,10 @@ export async function POST(req: NextRequest) {
       };
 
       report.work_of_the_day = workOfTheDay;
-      await saveAgentDailyReport(ctx.supabase, ctx.accountId, ctx.userId, report);
+      await saveAgentDailyReport(admin, ctx.accountId, ctx.userId, report);
 
       await notifyAdminsOfAgentReport(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         agentName,
         'work_of_the_day',
@@ -98,10 +100,10 @@ export async function POST(req: NextRequest) {
       };
 
       report.work_done_report = workDoneReport;
-      await saveAgentDailyReport(ctx.supabase, ctx.accountId, ctx.userId, report);
+      await saveAgentDailyReport(admin, ctx.accountId, ctx.userId, report);
 
       await notifyAdminsOfAgentReport(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         agentName,
         'work_done_report',

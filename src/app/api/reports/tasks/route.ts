@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAgentTaskPlan,
   loadAllAgentTaskPlansForDate,
@@ -12,6 +13,7 @@ import { getTodayDateString } from '@/lib/reports/agent-reports';
 export async function GET(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
+    const admin = supabaseAdmin();
     const { searchParams } = new URL(req.url);
 
     const date = searchParams.get('date') || getTodayDateString();
@@ -21,7 +23,7 @@ export async function GET(req: NextRequest) {
 
     // If admin requests 'all', return plans for all agents
     if (isAdmin && requestedAgentId === 'all') {
-      const allPlans = await loadAllAgentTaskPlansForDate(ctx.supabase, ctx.accountId, date);
+      const allPlans = await loadAllAgentTaskPlansForDate(admin, ctx.accountId, date);
       return NextResponse.json({
         date,
         allPlans,
@@ -31,7 +33,7 @@ export async function GET(req: NextRequest) {
 
     // Single agent plan
     const targetUserId = isAdmin ? requestedAgentId : ctx.userId;
-    const plan = await loadAgentTaskPlan(ctx.supabase, ctx.accountId, targetUserId, date);
+    const plan = await loadAgentTaskPlan(admin, ctx.accountId, targetUserId, date);
 
     return NextResponse.json({
       date,
@@ -47,7 +49,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
-    const body = await req.json();
+    const admin = supabaseAdmin();
+    const body = await req.json().catch(() => ({}));
 
     const {
       action = 'update_status',
@@ -70,7 +73,7 @@ export async function POST(req: NextRequest) {
       }
 
       const updatedPlan = await updateAgentTaskStatus(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         targetUserId,
         date,
@@ -92,7 +95,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const plan = await loadAgentTaskPlan(ctx.supabase, ctx.accountId, targetUserId, date);
+      const plan = await loadAgentTaskPlan(admin, ctx.accountId, targetUserId, date);
       if (!plan) {
         return NextResponse.json(
           { error: 'No active task plan found for this date. Generate tasks first.' },
@@ -117,7 +120,7 @@ export async function POST(req: NextRequest) {
       };
 
       plan.tasks.unshift(newTask);
-      await saveAgentTaskPlan(ctx.supabase, ctx.accountId, targetUserId, plan);
+      await saveAgentTaskPlan(admin, ctx.accountId, targetUserId, plan);
 
       return NextResponse.json({
         success: true,

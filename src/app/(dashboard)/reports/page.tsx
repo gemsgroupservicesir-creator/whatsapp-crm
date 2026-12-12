@@ -435,6 +435,10 @@ export default function ReportsPage() {
         throw new Error(data.error || `Failed to ${action.replace("_", " ")}`);
       }
 
+      if (data.report) {
+        setCallerReport(data.report);
+      }
+
       toast.success(
         action === "clock_in"
           ? "Clocked In successfully! Have a productive day."

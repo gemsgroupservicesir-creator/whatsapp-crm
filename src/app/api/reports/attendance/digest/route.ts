@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   sendDailyAttendanceDigestToAdmin,
   getTodayDateString,
@@ -17,12 +18,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const admin = supabaseAdmin();
     const body = await req.json().catch(() => ({}));
     const date = body.date || getTodayDateString();
     const recipientEmail = body.recipientEmail;
 
     const result = await sendDailyAttendanceDigestToAdmin(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       date,
       recipientEmail
@@ -37,7 +39,7 @@ export async function POST(req: NextRequest) {
 
     // Also post an in-app confirmation notification for the admin
     try {
-      await ctx.supabase.from('notifications').insert({
+      await admin.from('notifications').insert({
         account_id: ctx.accountId,
         user_id: ctx.userId,
         type: 'attendance_digest_sent',

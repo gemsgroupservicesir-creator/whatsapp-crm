@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAgentDailyReport,
   saveAgentDailyReport,
@@ -18,6 +19,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const admin = supabaseAdmin();
     const body = await req.json();
     const {
       agentId,
@@ -36,7 +38,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: adminProfile } = await ctx.supabase
+    const { data: adminProfile } = await admin
       .from('profiles')
       .select('full_name, email')
       .eq('user_id', ctx.userId)
@@ -44,7 +46,7 @@ export async function POST(req: NextRequest) {
 
     const adminName = adminProfile?.full_name || 'Admin';
 
-    const { data: targetProfile } = await ctx.supabase
+    const { data: targetProfile } = await admin
       .from('profiles')
       .select('full_name, email, account_role')
       .eq('user_id', agentId)
@@ -53,7 +55,7 @@ export async function POST(req: NextRequest) {
     const agentName = targetProfile?.full_name || 'Counselor';
 
     let report = await loadAgentDailyReport(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       agentId,
       date
@@ -83,7 +85,7 @@ export async function POST(req: NextRequest) {
       report.clock_in_at = effectiveClockIn;
       report.clock_out_at = effectiveClockOut;
       report.session_status = 'clocked_out';
-      report.work_location = location as any;
+      report.work_location = location;
 
       const startMs = new Date(effectiveClockIn).getTime();
       const endMs = new Date(effectiveClockOut).getTime();
@@ -99,11 +101,11 @@ export async function POST(req: NextRequest) {
       reviewed_at: new Date().toISOString(),
     };
 
-    await saveAgentDailyReport(ctx.supabase, ctx.accountId, agentId, report);
+    await saveAgentDailyReport(admin, ctx.accountId, agentId, report);
 
     // Notify agent
     try {
-      await ctx.supabase.from('notifications').insert({
+      await admin.from('notifications').insert({
         account_id: ctx.accountId,
         user_id: agentId,
         type: 'attendance_adjusted',

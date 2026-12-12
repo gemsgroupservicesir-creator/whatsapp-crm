@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
+import { supabaseAdmin } from '@/lib/ai/admin-client';
 import {
   loadAgentDailyReport,
   saveAgentDailyReport,
@@ -8,10 +9,13 @@ import {
   getTodayDateString,
 } from '@/lib/reports/agent-reports';
 
+const VALID_LOCATIONS = new Set(['office', 'remote', 'field'] as const);
+
 export async function POST(req: NextRequest) {
   try {
     const ctx = await getCurrentAccount();
-    const body = await req.json();
+    const admin = supabaseAdmin();
+    const body = await req.json().catch(() => ({}));
 
     const { action, location = 'office', date = getTodayDateString() } = body;
 
@@ -22,7 +26,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: profile } = await ctx.supabase
+    const workLocation: 'office' | 'remote' | 'field' = VALID_LOCATIONS.has(location)
+      ? location
+      : 'office';
+
+    const { data: profile } = await admin
       .from('profiles')
       .select('full_name, email, account_role')
       .eq('user_id', ctx.userId)
@@ -31,7 +39,7 @@ export async function POST(req: NextRequest) {
     const agentName = profile?.full_name || profile?.email?.split('@')[0] || 'Counselor';
 
     let report = await loadAgentDailyReport(
-      ctx.supabase,
+      admin,
       ctx.accountId,
       ctx.userId,
       date
@@ -52,17 +60,23 @@ export async function POST(req: NextRequest) {
 
     if (action === 'clock_in') {
       report.clock_in_at = nowIso;
+      report.clock_out_at = null;
+      report.total_working_minutes = 0;
       report.session_status = 'clocked_in';
-      report.work_location = location as any;
+      report.work_location = workLocation;
 
-      await saveAgentDailyReport(ctx.supabase, ctx.accountId, ctx.userId, report);
+      await saveAgentDailyReport(admin, ctx.accountId, ctx.userId, report);
 
       await notifyAdminsOfAgentReport(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         agentName,
         'clock_in',
-        `Clocked in at ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })} (${location})`
+        `Clocked in at ${new Date().toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+        })} (${workLocation})`
       );
     } else {
       // Clock out
@@ -76,14 +90,14 @@ export async function POST(req: NextRequest) {
         report.total_working_minutes = durationMinutes;
       }
 
-      await saveAgentDailyReport(ctx.supabase, ctx.accountId, ctx.userId, report);
+      await saveAgentDailyReport(admin, ctx.accountId, ctx.userId, report);
 
       const hours = Math.floor(report.total_working_minutes / 60);
       const mins = report.total_working_minutes % 60;
       const durationStr = `${hours}h ${mins}m`;
 
       await notifyAdminsOfAgentReport(
-        ctx.supabase,
+        admin,
         ctx.accountId,
         agentName,
         'clock_out',
