@@ -4,13 +4,9 @@ services:
     runtime: docker
     rootDir: wa-bridge
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     healthCheckPath: /health
     autoDeploy: true
-    disk:
-      name: wa-sessions
-      mountPath: /data/sessions
-      sizeGB: 1
     envVars:
       - key: PORT
         value: "3001"
