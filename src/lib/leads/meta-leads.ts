@@ -703,6 +703,75 @@ export async function applyLeadAssignmentRules(
 }
 
 /**
+ * Generates a personalized welcome WhatsApp message for an incoming or existing lead.
+ */
+export function buildLeadWelcomeWhatsAppText(params: {
+  fullName?: string | null;
+  college?: string | null;
+  course?: string | null;
+  counselorName?: string | null;
+}): string {
+  const name = params.fullName?.trim() || 'there';
+  const program = [params.course?.trim(), params.college?.trim()].filter(Boolean).join(' at ');
+  const counselor = params.counselorName?.trim();
+
+  if (program && counselor) {
+    return `Hi ${name}! Welcome to GEMS Education. Thank you for your inquiry for ${program}. I'm ${counselor}, your admissions counselor — feel free to reply here with your questions or preferred timing for a quick counselling call!`;
+  }
+  if (program) {
+    return `Hi ${name}! Welcome to GEMS Education. Thank you for your inquiry regarding ${program}. Our admissions counselor will guide you with fees, scholarships, and admission steps — reply here anytime to get started!`;
+  }
+  if (counselor) {
+    return `Hi ${name}! Welcome to GEMS Education. I'm ${counselor}, your assigned admissions counselor. Thank you for reaching out — how can I assist you with your admission or scholarship questions today?`;
+  }
+  return `Hi ${name}! Welcome to GEMS Education. Thank you for your admissions inquiry — reply to this message with your preferred course or questions and our counselor will assist you right away!`;
+}
+
+/**
+ * Resolves approved template languages per template name from `message_templates`
+ * so Cloud API sends match the exact Meta translation language (e.g., `en` vs `en_US`).
+ */
+async function resolveTemplateLanguageMap(
+  admin: SupabaseClient,
+  accountId: string,
+  fallbackLanguage = 'en_US'
+): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  try {
+    const { data: rows } = await admin
+      .from('message_templates')
+      .select('name, language, status')
+      .eq('account_id', accountId);
+
+    for (const row of rows || []) {
+      const name = typeof row.name === 'string' ? row.name.trim() : '';
+      const lang = typeof row.language === 'string' ? row.language.trim() : '';
+      if (!name) continue;
+      const existing = map.get(name) || [];
+      if (lang && !existing.includes(lang)) {
+        // Put APPROVED languages first
+        if (String(row.status || '').toUpperCase() === 'APPROVED') {
+          existing.unshift(lang);
+        } else {
+          existing.push(lang);
+        }
+      }
+      map.set(name, existing);
+    }
+  } catch {
+    // Non-fatal: fall back to default languages
+  }
+
+  for (const [name, langs] of map.entries()) {
+    for (const fb of [fallbackLanguage, 'en_US', 'en']) {
+      if (fb && !langs.includes(fb)) langs.push(fb);
+    }
+    map.set(name, langs);
+  }
+  return map;
+}
+
+/**
  * Ingests a Meta Lead into the CRM:
  * 1. Sanitizes phone number.
  * 2. Creates/Finds Contact and applies tag.
@@ -830,11 +899,35 @@ export async function processIncomingLead(
     console.warn('[MetaLeads] Auto-assignment failed:', assignErr);
   }
 
-  // 6. Send auto-WhatsApp welcome message using WhatsApp Cloud API number
+  // 6. Resolve assigned counselor details & create welcome WhatsApp + Email messages
   const initialNotes: LeadNote[] = [];
+  let counselorName = 'Senior Admissions Counselor';
+  let counselorEmail: string | undefined;
+
+  if (assignedTo) {
+    const { data: counselorProfile } = await admin
+      .from('profiles')
+      .select('full_name, email')
+      .eq('user_id', assignedTo)
+      .maybeSingle();
+
+    if (counselorProfile) {
+      counselorName = counselorProfile.full_name || counselorName;
+      counselorEmail = counselorProfile.email || undefined;
+    }
+  }
+
+  const welcomeWhatsAppText = buildLeadWelcomeWhatsAppText({
+    fullName: lead.fullName,
+    college: lead.college,
+    course: lead.course,
+    counselorName: assignedTo ? counselorName : null,
+  });
+
   let whatsappSent = false;
   let whatsappError: string | undefined;
   let whatsappTemplateUsed: string | undefined;
+  let whatsappChannelUsed: 'cloud_api' | 'agent_qr' | undefined;
 
   const candidateTemplates = Array.from(
     new Set(
@@ -855,27 +948,68 @@ export async function processIncomingLead(
   );
 
   if (shouldSendWhatsApp && conversationId) {
+    const templateLangMap = await resolveTemplateLanguageMap(admin, accountId, 'en_US');
+
     for (const cand of candidateTemplates) {
-      try {
-        await sendMessageToConversation(admin, accountId, {
-          conversationId,
-          messageType: 'template',
-          templateName: cand,
-          templateLanguage: 'en_US',
-          templateParams: [lead.fullName || 'Student'],
-        });
-        whatsappSent = true;
-        whatsappTemplateUsed = cand;
-        break;
-      } catch (sendErr: unknown) {
-        whatsappError = sendErr instanceof Error ? sendErr.message : String(sendErr);
-        console.warn(`[MetaLeads] Auto-reply send failed with template "${cand}":`, sendErr);
+      const langsToTry = templateLangMap.get(cand) || ['en_US', 'en'];
+      for (const lang of langsToTry) {
+        try {
+          await sendMessageToConversation(admin, accountId, {
+            conversationId,
+            messageType: 'template',
+            templateName: cand,
+            templateLanguage: lang,
+            templateParams: [lead.fullName || 'Student'],
+          });
+          whatsappSent = true;
+          whatsappTemplateUsed = cand;
+          whatsappChannelUsed = 'cloud_api';
+          break;
+        } catch (sendErr: unknown) {
+          whatsappError = sendErr instanceof Error ? sendErr.message : String(sendErr);
+          console.warn(`[MetaLeads] Auto-reply send failed with template "${cand}" (${lang}):`, sendErr);
+        }
+      }
+      if (whatsappSent) break;
+    }
+
+    // Fallback to assigned counselor's connected WhatsApp QR session if Cloud API template failed
+    if (!whatsappSent && assignedTo) {
+      const qrSession = await loadAgentQrSession(admin, accountId, assignedTo).catch(() => null);
+      if (qrSession?.status === 'connected') {
+        try {
+          await sendAgentQrMessageToConversation(admin, accountId, assignedTo, {
+            conversationId,
+            messageType: 'text',
+            contentText: welcomeWhatsAppText,
+            senderId: assignedTo,
+          });
+          whatsappSent = true;
+          whatsappError = undefined;
+          whatsappChannelUsed = 'agent_qr';
+
+          await admin
+            .from('conversations')
+            .update({ ai_autoreply_disabled: false, assigned_agent_id: assignedTo })
+            .eq('id', conversationId);
+
+          initialNotes.push({
+            id: crypto.randomUUID(),
+            text: `💬 Auto-welcome WhatsApp sent from counselor WhatsApp (${qrSession.phoneNumber || 'Connected QR'}) to ${formattedPhone}.`,
+            author_name: counselorName,
+            author_type: 'counselor',
+            created_at: new Date().toISOString(),
+          });
+        } catch (qrErr: unknown) {
+          const qrMsg = qrErr instanceof Error ? qrErr.message : String(qrErr);
+          whatsappError = whatsappError ? `${whatsappError} | QR fallback: ${qrMsg}` : qrMsg;
+        }
       }
     }
 
     const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
 
-    if (whatsappSent) {
+    if (whatsappSent && whatsappChannelUsed === 'cloud_api') {
       // Ensure AI auto-reply is active on this thread for incoming replies
       await admin
         .from('conversations')
@@ -889,10 +1023,10 @@ export async function processIncomingLead(
         author_type: 'ai_agent',
         created_at: new Date().toISOString(),
       });
-    } else if (whatsappError) {
+    } else if (!whatsappSent && whatsappError) {
       initialNotes.push({
         id: crypto.randomUUID(),
-        text: `⚠️ Auto-welcome WhatsApp dispatch failed to ${formattedPhone}: ${whatsappError}`,
+        text: `⚠️ Auto-welcome WhatsApp dispatch failed to ${formattedPhone}: ${whatsappError}. Welcome draft saved for agent follow-up.`,
         author_name: 'WhatsApp Cloud AI',
         author_type: 'system',
         created_at: new Date().toISOString(),
@@ -900,9 +1034,10 @@ export async function processIncomingLead(
     }
   }
 
-  // 6.5. Auto-send Admissions Welcome Email if lead has email and email config is active
+  // 6.5. Create & optionally auto-send Admissions Welcome Email
   let emailSent = false;
   let emailDeliveryMeta: Record<string, unknown> | undefined;
+  let welcomeEmailDraft: { subject: string; text: string } | undefined;
 
   if (lead.email && lead.email.includes('@')) {
     try {
@@ -913,66 +1048,55 @@ export async function processIncomingLead(
         requireAutoEmail: true,
       }).catch(() => null);
 
-      if (emailConfig?.apiKey && (emailConfig.autoEmailEnabled || matchedPlaybook)) {
-        // Resolve assigned counselor profile with workspace WhatsApp Cloud AI number
-        const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
-        let counselorName = 'Senior Admissions Counselor';
-        const counselorPhone = waPhone.displayPhone;
-        let counselorEmail: string | undefined;
+      const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
+      const counselorPhone = waPhone.displayPhone;
 
-        if (assignedTo) {
-          const { data: counselorProfile } = await admin
-            .from('profiles')
-            .select('full_name, email')
-            .eq('user_id', assignedTo)
-            .maybeSingle();
-
-          if (counselorProfile) {
-            counselorName = counselorProfile.full_name || counselorName;
-            counselorEmail = counselorProfile.email || undefined;
+      const renderedEmail = matchedPlaybook
+        ? {
+            subject: matchedPlaybook.emailDraft.subject.replace(
+              /\{\{\s*(?:student_name|name)\s*\}\}/gi,
+              lead.fullName || 'Student'
+            ),
+            html: renderCounsellingEmailHtml({
+              subject: matchedPlaybook.emailDraft.subject,
+              headline: matchedPlaybook.emailDraft.headline,
+              studentName: lead.fullName || 'Student',
+              universityName: matchedPlaybook.universityName,
+              courseName: matchedPlaybook.courseName,
+              websiteUrl: matchedPlaybook.websiteUrl,
+              bodyText: matchedPlaybook.emailDraft.bodyText,
+              summaryPoints: matchedPlaybook.emailDraft.summaryPoints,
+              counselorName,
+              counselorPhone,
+              waLink: waPhone.waLink,
+            }),
+            text: matchedPlaybook.emailDraft.bodyText.replace(
+              /\{\{\s*(?:student_name|name)\s*\}\}/gi,
+              lead.fullName || 'Student'
+            ),
           }
-        }
+        : renderLeadWelcomeEmail(
+            {
+              fullName: lead.fullName,
+              email: lead.email,
+              phone: formattedPhone,
+              college: lead.college,
+              course: lead.course,
+              city: lead.city,
+              campaignName: lead.campaignName,
+              counselorName,
+              counselorPhone,
+              counselorEmail,
+            },
+            emailConfig?.subjectTemplate
+          );
 
-        const renderedEmail = matchedPlaybook
-          ? {
-              subject: matchedPlaybook.emailDraft.subject.replace(
-                /\{\{\s*(?:student_name|name)\s*\}\}/gi,
-                lead.fullName || 'Student'
-              ),
-              html: renderCounsellingEmailHtml({
-                subject: matchedPlaybook.emailDraft.subject,
-                headline: matchedPlaybook.emailDraft.headline,
-                studentName: lead.fullName || 'Student',
-                universityName: matchedPlaybook.universityName,
-                courseName: matchedPlaybook.courseName,
-                websiteUrl: matchedPlaybook.websiteUrl,
-                bodyText: matchedPlaybook.emailDraft.bodyText,
-                summaryPoints: matchedPlaybook.emailDraft.summaryPoints,
-                counselorName,
-                counselorPhone,
-                waLink: waPhone.waLink,
-              }),
-              text: matchedPlaybook.emailDraft.bodyText.replace(
-                /\{\{\s*(?:student_name|name)\s*\}\}/gi,
-                lead.fullName || 'Student'
-              ),
-            }
-          : renderLeadWelcomeEmail(
-              {
-                fullName: lead.fullName,
-                email: lead.email,
-                phone: formattedPhone,
-                college: lead.college,
-                course: lead.course,
-                city: lead.city,
-                campaignName: lead.campaignName,
-                counselorName,
-                counselorPhone,
-                counselorEmail,
-              },
-              emailConfig.subjectTemplate
-            );
+      welcomeEmailDraft = {
+        subject: renderedEmail.subject,
+        text: renderedEmail.text,
+      };
 
+      if (emailConfig?.apiKey && (emailConfig.autoEmailEnabled || matchedPlaybook)) {
         const sendResult = await sendEmailWithResend({
           apiKey: emailConfig.apiKey,
           from: emailConfig.fromEmail,
@@ -1037,6 +1161,9 @@ export async function processIncomingLead(
     city: lead.city || null,
     raw_data: {
       ...(lead.rawFields || {}),
+      welcome_whatsapp_draft: welcomeWhatsAppText,
+      ...(welcomeEmailDraft ? { welcome_email_draft: welcomeEmailDraft } : {}),
+      ...(whatsappChannelUsed ? { whatsapp_channel: whatsappChannelUsed } : {}),
       ...(emailDeliveryMeta ? { email_delivery: emailDeliveryMeta } : {}),
     },
     notes: initialNotes.length > 0 ? serializeLeadNotes(initialNotes) : null,
@@ -1179,9 +1306,18 @@ export async function sendLeadWhatsAppMessage(
         () => null,
       );
       const senderPhoneNumber = qrSession?.phoneNumber || 'Your Scanned WhatsApp';
+      const draftText =
+        typeof (lead.raw_data as Record<string, unknown> | null)?.welcome_whatsapp_draft === 'string'
+          ? String((lead.raw_data as Record<string, unknown>).welcome_whatsapp_draft).trim()
+          : '';
       const welcomeText =
         messageText?.trim() ||
-        `Hi ${lead.full_name || 'there'}! Thanks for your inquiry${lead.college ? ` regarding ${lead.college}` : ''}${lead.course ? ` (${lead.course})` : ''}. How can I help you today?`;
+        draftText ||
+        buildLeadWelcomeWhatsAppText({
+          fullName: lead.full_name,
+          college: lead.college,
+          course: lead.course,
+        });
 
       try {
         const res = await sendAgentQrMessageToConversation(
@@ -1287,24 +1423,30 @@ export async function sendLeadWhatsAppMessage(
     let chosenTemplate = '';
     let messageId = '';
 
+    const templateLangMap = await resolveTemplateLanguageMap(admin, accountId, templateLanguage);
+
     for (const cand of candidates) {
-      try {
-        const res = await sendMessageToConversation(admin, accountId, {
-          conversationId,
-          messageType: 'template',
-          templateName: cand,
-          templateLanguage,
-          templateParams: templateParams || [lead.full_name || 'Student'],
-          senderId: senderUserId || undefined,
-        });
-        sentSuccess = true;
-        chosenTemplate = cand;
-        messageId = res.whatsappMessageId || res.messageId;
-        break;
-      } catch (err: unknown) {
-        lastError = err instanceof Error ? err.message : String(err);
-        console.warn(`[sendLeadWhatsAppMessage] Attempt with template "${cand}" failed:`, lastError);
+      const langsToTry = templateLangMap.get(cand) || [templateLanguage];
+      for (const lang of langsToTry) {
+        try {
+          const res = await sendMessageToConversation(admin, accountId, {
+            conversationId,
+            messageType: 'template',
+            templateName: cand,
+            templateLanguage: lang,
+            templateParams: templateParams || [lead.full_name || 'Student'],
+            senderId: senderUserId || undefined,
+          });
+          sentSuccess = true;
+          chosenTemplate = cand;
+          messageId = res.whatsappMessageId || res.messageId;
+          break;
+        } catch (err: unknown) {
+          lastError = err instanceof Error ? err.message : String(err);
+          console.warn(`[sendLeadWhatsAppMessage] Attempt with template "${cand}" (${lang}) failed:`, lastError);
+        }
       }
+      if (sentSuccess) break;
     }
 
     if (sentSuccess) {

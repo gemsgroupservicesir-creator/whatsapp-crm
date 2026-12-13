@@ -29,6 +29,7 @@ vi.mock('@/lib/whatsapp/agent-qr', () => ({
 }));
 
 import {
+  buildLeadWelcomeWhatsAppText,
   ensureLeadConversationForAgent,
   findMatchingLeadAssignmentRule,
   matchLeadAssignmentRule,
@@ -359,5 +360,27 @@ describe('Lead conversation sync & per-agent QR sending', () => {
       ai_followup_status: 'sent',
       conversation_id: 'conv-existing-1',
     });
+  });
+});
+
+describe('buildLeadWelcomeWhatsAppText', () => {
+  it('includes student name, course, college, and counselor name when provided', () => {
+    const msg = buildLeadWelcomeWhatsAppText({
+      fullName: 'Aarav Sharma',
+      course: 'B.Tech CSE',
+      college: 'NIT Warangal',
+      counselorName: 'Mamata',
+    });
+    expect(msg).toContain('Aarav Sharma');
+    expect(msg).toContain('B.Tech CSE at NIT Warangal');
+    expect(msg).toContain('Mamata');
+  });
+
+  it('falls back cleanly when program or counselor is missing', () => {
+    const msg = buildLeadWelcomeWhatsAppText({
+      fullName: 'Priya',
+    });
+    expect(msg).toContain('Hi Priya!');
+    expect(msg).toContain('GEMS Education');
   });
 });

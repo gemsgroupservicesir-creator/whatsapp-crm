@@ -3,17 +3,18 @@
 import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
-import { Bot, BrainCircuit, Sparkles, Settings2, BarChart3, Megaphone } from 'lucide-react';
+import { Bot, BrainCircuit, Sparkles, Settings2, BarChart3, Megaphone, Mail } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { CampaignAiAgents } from '@/components/agents/campaign-ai-agents';
 import { CrmAiIntelligence } from '@/components/agents/crm-ai-intelligence';
+import { AgentFollowUpPanel } from '@/components/agents/agent-followup-panel';
 import { AiPlayground } from '@/components/agents/ai-playground';
 import { AiUsageCard } from '@/components/agents/ai-usage';
 import { AiConfig } from '@/components/settings/ai-config';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 
-type Tab = 'intelligence' | 'campaigns' | 'playground' | 'setup' | 'usage';
+type Tab = 'intelligence' | 'followup' | 'campaigns' | 'playground' | 'setup' | 'usage';
 
 export default function AgentsPage() {
   return (
@@ -39,7 +40,7 @@ function AgentsPageInner() {
       try {
         if (
           requestedTab &&
-          ['intelligence', 'campaigns', 'playground', 'setup', 'usage'].includes(requestedTab)
+          ['intelligence', 'followup', 'campaigns', 'playground', 'setup', 'usage'].includes(requestedTab)
         ) {
           if (!cancelled) setTab(requestedTab);
           return;
@@ -80,6 +81,9 @@ function AgentsPageInner() {
             <TabsTrigger value="intelligence">
               <BrainCircuit className="mr-1.5 h-4 w-4" /> AI Intelligence
             </TabsTrigger>
+            <TabsTrigger value="followup">
+              <Mail className="mr-1.5 h-4 w-4" /> Email &amp; WhatsApp Follow-Up
+            </TabsTrigger>
             <TabsTrigger value="campaigns">
               <Megaphone className="mr-1.5 h-4 w-4" /> Campaign AI Agents
             </TabsTrigger>
@@ -98,6 +102,10 @@ function AgentsPageInner() {
 
           <TabsContent value="intelligence" className="mt-4">
             <CrmAiIntelligence />
+          </TabsContent>
+
+          <TabsContent value="followup" className="mt-4">
+            <AgentFollowUpPanel />
           </TabsContent>
 
           <TabsContent value="campaigns" className="mt-4">
