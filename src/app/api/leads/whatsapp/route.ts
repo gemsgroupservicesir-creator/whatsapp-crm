@@ -141,7 +141,7 @@ export async function POST(request: Request) {
         if (
           requestedMode === 'agent_qr' ||
           isAgent ||
-          qrSession.preferredChannel === 'agent_qr'
+          qrSession.preferredChannel !== 'cloud_api'
         ) {
           channel = 'agent_qr';
         }

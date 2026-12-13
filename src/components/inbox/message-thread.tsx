@@ -212,10 +212,9 @@ export function MessageThread({
   const bridgeConfigured = Boolean(agentSession?.bridgeConfigured);
   const preferredAgentChannel: AgentQrChannel =
     agentSession?.session?.preferredChannel ?? "agent_qr";
-  const activeSenderMode: AgentQrChannel = agentQrConnected
-    ? (senderModeOverride ?? (isAgentOnly ? "agent_qr" : preferredAgentChannel))
-    : isAgentOnly && bridgeConfigured
-      ? (senderModeOverride ?? "agent_qr")
+  const activeSenderMode: AgentQrChannel =
+    agentQrConnected || bridgeConfigured
+      ? (senderModeOverride ?? preferredAgentChannel)
       : "cloud_api";
   const locale = useLocale();
   const tTimer = useTranslations("Inbox.sessionTimer");

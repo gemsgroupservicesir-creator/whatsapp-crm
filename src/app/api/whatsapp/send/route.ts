@@ -188,7 +188,7 @@ export async function POST(request: Request) {
       )
       if (
         qrSession?.status === 'connected' &&
-        (role === 'agent' || qrSession.preferredChannel === 'agent_qr')
+        qrSession.preferredChannel !== 'cloud_api'
       ) {
         useAgentQr = true
       }

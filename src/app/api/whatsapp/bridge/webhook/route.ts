@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/ai/admin-client';
+import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
 import { isUniqueViolation } from '@/lib/contacts/dedupe';
 import { reopenClosedConversation } from '@/lib/conversations/reopen';
@@ -468,6 +469,26 @@ export async function POST(request: Request) {
         .from('meta_lead_logs')
         .update({ conversation_id: conversation.id })
         .eq('id', matchingLead.id);
+    }
+
+    if (!msg.fromMe && persistedText) {
+      const convId = conversation.id;
+      const contactId = contactRes.id;
+      const runAiReply = () =>
+        dispatchInboundToAiReply({
+          accountId,
+          conversationId: convId,
+          contactId,
+          configOwnerUserId: agentUserId,
+          inboundMessageId: msg.messageId,
+          channel: 'agent_qr',
+          agentUserId,
+        });
+      try {
+        after(runAiReply);
+      } catch {
+        void runAiReply();
+      }
     }
 
     return NextResponse.json({

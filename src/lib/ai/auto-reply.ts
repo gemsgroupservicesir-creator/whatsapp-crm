@@ -21,6 +21,10 @@ import {
 } from '@/lib/leads/notes'
 import { matchesLeadAssignmentRule } from '@/lib/leads/meta-leads'
 import { findMatchingCounsellingPlaybook } from '@/lib/counselling/engine'
+import {
+  loadAgentQrSession,
+  sendAgentQrMessageToConversation,
+} from '@/lib/whatsapp/agent-qr'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -34,6 +38,10 @@ interface DispatchArgs {
    *  a typing indicator (which also marks it read) is shown while the
    *  reply is generated. Optional so older callers keep working. */
   inboundMessageId?: string
+  /** Delivery channel for the reply ('agent_qr' for scanned WhatsApp QR, 'cloud_api' for Meta Cloud API). */
+  channel?: 'cloud_api' | 'agent_qr'
+  /** Owning agent user ID when replying via their scanned WhatsApp QR session. */
+  agentUserId?: string
 }
 
 /**
@@ -64,6 +72,8 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    channel,
+    agentUserId,
   } = args
 
   try {
@@ -103,9 +113,9 @@ export async function dispatchInboundToAiReply(
       .maybeSingle()
     if (convErr || !conv) return
 
-    // For non-campaign threads, an assigned human owns the thread.
-    // For campaign leads, the AI acts as the counselor's digital assistant until explicitly paused ("Take over").
-    if (!isCampaignLead && conv.assigned_agent_id) return
+    // For non-campaign Cloud API threads, an assigned human owns the thread.
+    // For campaign leads or agent_qr threads, the AI acts as the counselor's digital assistant until explicitly paused ("Take over").
+    if (!isCampaignLead && channel !== 'agent_qr' && conv.assigned_agent_id) return
     if (conv.ai_autoreply_disabled) return // handed off / turned off here
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
@@ -136,7 +146,7 @@ export async function dispatchInboundToAiReply(
     // 25 s or when our reply lands, whichever is first, so there's
     // nothing to undo on the handoff / no-text path. Strictly
     // best-effort: a failed indicator must never cost us the reply.
-    if (inboundMessageId) {
+    if (inboundMessageId && channel !== 'agent_qr') {
       await showTypingIndicator(db, accountId, inboundMessageId)
     }
 
@@ -340,14 +350,32 @@ export async function dispatchInboundToAiReply(
     }
     if (claimed !== true) return
 
-    await engineSendText({
-      accountId,
-      userId: configOwnerUserId,
-      conversationId,
-      contactId,
-      text,
-      aiGenerated: true,
-    })
+    const qrTargetUserId = agentUserId || conv.assigned_agent_id || configOwnerUserId
+    let shouldSendViaQr = channel === 'agent_qr'
+    if (!shouldSendViaQr && channel !== 'cloud_api' && qrTargetUserId) {
+      const qrSession = await loadAgentQrSession(db, accountId, qrTargetUserId).catch(() => null)
+      if (qrSession?.status === 'connected' && qrSession.preferredChannel !== 'cloud_api') {
+        shouldSendViaQr = true
+      }
+    }
+
+    if (shouldSendViaQr && qrTargetUserId) {
+      await sendAgentQrMessageToConversation(db, accountId, qrTargetUserId, {
+        conversationId,
+        messageType: 'text',
+        contentText: text,
+        senderId: qrTargetUserId,
+      })
+    } else {
+      await engineSendText({
+        accountId,
+        userId: configOwnerUserId,
+        conversationId,
+        contactId,
+        text,
+        aiGenerated: true,
+      })
+    }
 
     // Record AI auto-reply into lead notes so counselors and future AI turns have full knowledge
     if (leadLog?.id && text) {

@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { makeAgentSessionId } from '@/lib/whatsapp/agent-qr';
 
+vi.mock('@/lib/ai/auto-reply', () => ({
+  dispatchInboundToAiReply: vi.fn(async () => {}),
+}));
+
 const ACCOUNT_ID = '1f6396c6-b208-4652-af3d-9858eaebc2b9';
 const AGENT_ID = 'a1b2c3d4-1111-2222-3333-444455556666';
 const SESSION_ID = makeAgentSessionId(ACCOUNT_ID, AGENT_ID);
