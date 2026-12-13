@@ -212,7 +212,11 @@ export function WhatsAppBridgeAdminCard({ canEdit }: { canEdit: boolean }) {
             </Label>
             <Input
               id="wa-bridge-key"
+              name="wa_bridge_api_key"
               type="password"
+              autoComplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               disabled={!canEdit || saving}
