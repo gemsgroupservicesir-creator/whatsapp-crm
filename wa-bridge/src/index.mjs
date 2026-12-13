@@ -582,6 +582,15 @@ function requireBridgeAuth(req, res, next) {
   next();
 }
 
+app.get('/', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'wa-bridge',
+    message: 'WhatsApp Multi-Agent QR Bridge is running',
+    health: '/health',
+  });
+});
+
 app.get('/health', (_req, res) => {
   let connected = 0;
   for (const rt of runtimes.values()) {
