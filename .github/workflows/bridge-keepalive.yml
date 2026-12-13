@@ -1,0 +1,16 @@
+name: WA Bridge Keepalive
+
+on:
+  schedule:
+    - cron: '*/8 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Render wa-bridge /health
+        run: |
+          response=$(curl -fsS --retry 2 --retry-delay 5 --max-time 45 https://wacrm-wa-bridge.onrender.com/health)
+          echo "Bridge health: $response"
