@@ -13,8 +13,9 @@ npm run tunnel
 ```
 This starts the bridge on port `3001`, opens a `cloudflared` HTTPS tunnel, and automatically configures your CRM workspace's Bridge URL & API key in Supabase. Keep the process running while agents scan QR codes and message leads.
 
-## Option 2: 24/7 Cloud Hosting (Railway / Render / Fly.io / VPS)
-1. Deploy this `wa-bridge/` directory (using `Dockerfile` or `npm start`).
+## Option 2: 24/7 Cloud Hosting (Render Blueprint / Railway / Fly.io / VPS)
+- **Render (1-Click Blueprint):** Deploy directly from the root [`render.yaml`](../render.yaml) using [Render Blueprint Deploy](https://render.com/deploy?repo=https://github.com/gemsgroupservicesir-creator/whatsapp-crm). It provisions `wacrm-wa-bridge` on the always-on `starter` plan with a `1 GB` persistent disk at `/data/sessions`, `/health` checks, and an auto-generated `WA_BRIDGE_API_KEY`.
+1. Or deploy this `wa-bridge/` directory manually (using `Dockerfile` or `npm start`).
 2. Attach a persistent volume mounted at `/data/sessions` and set env vars:
    - `PORT=3001`
    - `WA_BRIDGE_API_KEY=<strong-random-secret>`

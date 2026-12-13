@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: wacrm-wa-bridge
+    runtime: docker
+    rootDir: wa-bridge
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: wa-sessions
+      mountPath: /data/sessions
+      sizeGB: 1
+    envVars:
+      - key: PORT
+        value: "3001"
+      - key: SESSIONS_DIR
+        value: /data/sessions
+      - key: WA_BRIDGE_WEBHOOK_URL
+        value: https://whatsapp-crm-beta-seven.vercel.app/api/whatsapp/bridge/webhook
+      - key: WA_BRIDGE_API_KEY
+        generateValue: true
