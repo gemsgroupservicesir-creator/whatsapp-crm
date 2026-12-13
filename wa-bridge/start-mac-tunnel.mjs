@@ -143,34 +143,72 @@ async function main() {
 
   const { port, apiKey } = await ensureBridgeEnv(webhookUrl);
 
-  console.log(`[tunnel] Starting wa-bridge on port ${port} (webhook -> ${webhookUrl})`);
-  const bridgeProc = spawn('node', ['src/index.mjs'], {
-    cwd: ROOT_DIR,
-    env: {
-      ...process.env,
-      PORT: port,
-      WA_BRIDGE_API_KEY: apiKey,
-      WA_BRIDGE_WEBHOOK_URL: webhookUrl,
-      SESSIONS_DIR: './sessions',
-    },
-    stdio: 'inherit',
-  });
+  const cfBin = await fs
+    .access('/opt/homebrew/bin/cloudflared')
+    .then(() => '/opt/homebrew/bin/cloudflared')
+    .catch(() => 'cloudflared');
 
-  const cfBin =
-    (await fs
-      .access('/opt/homebrew/bin/cloudflared')
-      .then(() => '/opt/homebrew/bin/cloudflared')
-      .catch(() => 'cloudflared'));
-
+  let bridgeProc = null;
   let cfProc = null;
   let shuttingDown = false;
+  let currentPublicUrl = null;
+  let consecutivePublicFailures = 0;
+  let restartingTunnel = false;
+
+  const launchBridge = () => {
+    if (shuttingDown) return;
+    console.log(`[tunnel] Starting wa-bridge on port ${port} (webhook -> ${webhookUrl})`);
+    bridgeProc = spawn(process.execPath, ['src/index.mjs'], {
+      cwd: ROOT_DIR,
+      env: {
+        ...process.env,
+        PORT: port,
+        WA_BRIDGE_API_KEY: apiKey,
+        WA_BRIDGE_WEBHOOK_URL: webhookUrl,
+        SESSIONS_DIR: './sessions',
+      },
+      stdio: 'inherit',
+    });
+
+    bridgeProc.on('exit', (code) => {
+      if (shuttingDown) return;
+      console.error(`[tunnel] wa-bridge exited with code ${code}; restarting in 3s...`);
+      setTimeout(launchBridge, 3000);
+    });
+  };
+
+  const restartTunnel = (reason) => {
+    if (shuttingDown || restartingTunnel) return;
+    restartingTunnel = true;
+    currentPublicUrl = null;
+    consecutivePublicFailures = 0;
+    console.warn(`[tunnel] Restarting cloudflared (${reason})...`);
+    try {
+      cfProc?.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      restartingTunnel = false;
+      launchTunnel();
+    }, 2000);
+  };
 
   const launchTunnel = () => {
     if (shuttingDown) return;
     console.log(`[tunnel] Launching ${cfBin} quick tunnel (http2, ipv4)...`);
     cfProc = spawn(
       cfBin,
-      ['tunnel', '--url', `http://127.0.0.1:${port}`, '--protocol', 'http2', '--edge-ip-version', '4', '--no-autoupdate'],
+      [
+        'tunnel',
+        '--url',
+        `http://127.0.0.1:${port}`,
+        '--protocol',
+        'http2',
+        '--edge-ip-version',
+        '4',
+        '--no-autoupdate',
+      ],
       {
         cwd: ROOT_DIR,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -178,39 +216,95 @@ async function main() {
     );
 
     let syncedForProcess = false;
+    const startupWatchdog = setTimeout(() => {
+      if (!syncedForProcess && !shuttingDown) {
+        restartTunnel('no tunnel URL received within 30s');
+      }
+    }, 30000);
+
     const handleCfOutput = async (chunk) => {
       const str = chunk.toString('utf8');
       process.stdout.write(str);
-      const match = str.match(/https:\/\/(?!api\.trycloudflare\.com)[a-z0-9-]+\.trycloudflare\.com/i);
+
+      if (
+        str.includes('Unauthorized: Tunnel not found') ||
+        str.includes('failed to request quick Tunnel') ||
+        str.includes('failed to unmarshal quick tunnel')
+      ) {
+        clearTimeout(startupWatchdog);
+        restartTunnel('cloudflared tunnel invalidated by edge');
+        return;
+      }
+
+      const match = str.match(
+        /https:\/\/(?!api\.trycloudflare\.com)[a-z0-9-]+\.trycloudflare\.com/i
+      );
       if (match && !syncedForProcess) {
         syncedForProcess = true;
+        clearTimeout(startupWatchdog);
         const publicUrl = match[0];
+        currentPublicUrl = publicUrl;
+        consecutivePublicFailures = 0;
         console.log(`\n[tunnel] Live HTTPS Bridge URL: ${publicUrl}`);
         await syncBridgeUrlToSupabase(repoEnv, publicUrl, apiKey);
         console.log('[tunnel] Agents can now scan their WhatsApp QR in CRM Inbox!\n');
       }
     };
 
-    cfProc.stdout.on('data', (d) => void handleCfOutput(d));
-    cfProc.stderr.on('data', (d) => void handleCfOutput(d));
-    cfProc.on('exit', (code) => {
-      if (shuttingDown) return;
+    const procRef = cfProc;
+    procRef.stdout.on('data', (d) => void handleCfOutput(d));
+    procRef.stderr.on('data', (d) => void handleCfOutput(d));
+    procRef.on('exit', (code) => {
+      clearTimeout(startupWatchdog);
+      if (shuttingDown || restartingTunnel || cfProc !== procRef) return;
       console.warn(`[tunnel] cloudflared exited (${code}); restarting in 3s...`);
+      currentPublicUrl = null;
       setTimeout(launchTunnel, 3000);
     });
   };
 
+  launchBridge();
   launchTunnel();
+
+  // Active 24/7 health monitor: verifies public HTTPS tunnel stays reachable
+  const healthInterval = setInterval(async () => {
+    if (shuttingDown || !currentPublicUrl || restartingTunnel) return;
+    try {
+      const res = await fetch(`${currentPublicUrl}/health`, {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.ok) {
+        consecutivePublicFailures = 0;
+      } else {
+        consecutivePublicFailures++;
+        console.warn(
+          `[tunnel] Public health check HTTP ${res.status} (${consecutivePublicFailures}/3)`
+        );
+      }
+    } catch (err) {
+      consecutivePublicFailures++;
+      console.warn(
+        `[tunnel] Public health check failed (${consecutivePublicFailures}/3): ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+
+    if (consecutivePublicFailures >= 3) {
+      restartTunnel('3 consecutive public health check failures');
+    }
+  }, 45000);
 
   const shutdown = () => {
     shuttingDown = true;
+    clearInterval(healthInterval);
     try {
       cfProc?.kill('SIGTERM');
     } catch {
       // ignore
     }
     try {
-      bridgeProc.kill('SIGTERM');
+      bridgeProc?.kill('SIGTERM');
     } catch {
       // ignore
     }
@@ -219,10 +313,6 @@ async function main() {
 
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  bridgeProc.on('exit', (code) => {
-    console.error(`[tunnel] wa-bridge exited with code ${code}`);
-    shutdown();
-  });
 }
 
 void main();
