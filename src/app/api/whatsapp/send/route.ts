@@ -232,7 +232,15 @@ export async function POST(request: Request) {
           { status: err.status }
         )
       }
-      throw err
+      console.error('Error in WhatsApp send execution:', err)
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to send WhatsApp message'
+      return NextResponse.json(
+        { error: message },
+        { status: useAgentQr ? 502 : 500 }
+      )
     }
   } catch (error) {
     // requireRole throws Unauthorized/Forbidden; toErrorResponse maps

@@ -476,11 +476,18 @@ async function fetchBridgeJson<T = Record<string, unknown>>(
     return { ok: res.ok, status: res.status, data, text };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(
-        `WhatsApp QR bridge timed out after ${Math.round(timeoutMs / 1000)}s (tunnel may be reconnecting)`
+      throw new SendMessageError(
+        'bridge_timeout',
+        `WhatsApp QR bridge timed out after ${Math.round(timeoutMs / 1000)}s. Check that the cloud bridge is running in Settings → WhatsApp.`,
+        504
       );
     }
-    throw err;
+    if (err instanceof SendMessageError) throw err;
+    throw new SendMessageError(
+      'bridge_unreachable',
+      'WhatsApp QR bridge is offline or unreachable. Please check your cloud bridge URL in Settings → WhatsApp.',
+      502
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -889,9 +896,12 @@ export async function sendViaBridge(
   );
 
   if (!res.ok) {
+    const bridgeErr = typeof res.data?.error === 'string' ? res.data.error : '';
     const errMsg =
-      (typeof res.data?.error === 'string' && res.data.error) ||
-      `WhatsApp bridge send failed (HTTP ${res.status})`;
+      bridgeErr ||
+      (res.status === 530 || res.status === 502 || res.status === 503
+        ? `WhatsApp QR bridge is offline or unreachable (HTTP ${res.status}). Deploy or reconnect the cloud bridge in Settings → WhatsApp.`
+        : `WhatsApp bridge send failed (HTTP ${res.status})`);
     const status = res.status === 409 || res.status === 404 ? 400 : 502;
     throw new SendMessageError('bridge_error', errMsg, status);
   }
