@@ -917,6 +917,12 @@ export async function processIncomingLead(
     }
   }
 
+  const assignedQrSession = assignedTo
+    ? await loadAgentQrSession(admin, accountId, assignedTo).catch(() => null)
+    : null;
+  const assignedAgentConnected = assignedQrSession?.status === 'connected';
+  const assignedAgentPhone = assignedQrSession?.phoneNumber?.trim() || null;
+
   const welcomeWhatsAppText = buildLeadWelcomeWhatsAppText({
     fullName: lead.fullName,
     college: lead.college,
@@ -948,62 +954,66 @@ export async function processIncomingLead(
   );
 
   if (shouldSendWhatsApp && conversationId) {
-    const templateLangMap = await resolveTemplateLanguageMap(admin, accountId, 'en_US');
+    // 1. Prefer the assigned agent's own connected WhatsApp QR number when available
+    if (
+      assignedTo &&
+      assignedAgentConnected &&
+      assignedQrSession?.preferredChannel !== 'cloud_api'
+    ) {
+      try {
+        await sendAgentQrMessageToConversation(admin, accountId, assignedTo, {
+          conversationId,
+          messageType: 'text',
+          contentText: welcomeWhatsAppText,
+          senderId: assignedTo,
+        });
+        whatsappSent = true;
+        whatsappError = undefined;
+        whatsappChannelUsed = 'agent_qr';
 
-    for (const cand of candidateTemplates) {
-      const langsToTry = templateLangMap.get(cand) || ['en_US', 'en'];
-      for (const lang of langsToTry) {
-        try {
-          await sendMessageToConversation(admin, accountId, {
-            conversationId,
-            messageType: 'template',
-            templateName: cand,
-            templateLanguage: lang,
-            templateParams: [lead.fullName || 'Student'],
-          });
-          whatsappSent = true;
-          whatsappTemplateUsed = cand;
-          whatsappChannelUsed = 'cloud_api';
-          break;
-        } catch (sendErr: unknown) {
-          whatsappError = sendErr instanceof Error ? sendErr.message : String(sendErr);
-          console.warn(`[MetaLeads] Auto-reply send failed with template "${cand}" (${lang}):`, sendErr);
-        }
+        await admin
+          .from('conversations')
+          .update({ ai_autoreply_disabled: false, assigned_agent_id: assignedTo })
+          .eq('id', conversationId);
+
+        initialNotes.push({
+          id: crypto.randomUUID(),
+          text: `💬 Auto-welcome WhatsApp sent from counselor WhatsApp (${assignedAgentPhone || 'Connected QR'}) to ${formattedPhone}.`,
+          author_name: counselorName,
+          author_type: 'counselor',
+          created_at: new Date().toISOString(),
+        });
+      } catch (qrErr: unknown) {
+        whatsappError = qrErr instanceof Error ? qrErr.message : String(qrErr);
       }
-      if (whatsappSent) break;
     }
 
-    // Fallback to assigned counselor's connected WhatsApp QR session if Cloud API template failed
-    if (!whatsappSent && assignedTo) {
-      const qrSession = await loadAgentQrSession(admin, accountId, assignedTo).catch(() => null);
-      if (qrSession?.status === 'connected') {
-        try {
-          await sendAgentQrMessageToConversation(admin, accountId, assignedTo, {
-            conversationId,
-            messageType: 'text',
-            contentText: welcomeWhatsAppText,
-            senderId: assignedTo,
-          });
-          whatsappSent = true;
-          whatsappError = undefined;
-          whatsappChannelUsed = 'agent_qr';
+    // 2. Fall back to Cloud API template if agent QR wasn't connected or failed
+    if (!whatsappSent) {
+      const templateLangMap = await resolveTemplateLanguageMap(admin, accountId, 'en_US');
 
-          await admin
-            .from('conversations')
-            .update({ ai_autoreply_disabled: false, assigned_agent_id: assignedTo })
-            .eq('id', conversationId);
-
-          initialNotes.push({
-            id: crypto.randomUUID(),
-            text: `💬 Auto-welcome WhatsApp sent from counselor WhatsApp (${qrSession.phoneNumber || 'Connected QR'}) to ${formattedPhone}.`,
-            author_name: counselorName,
-            author_type: 'counselor',
-            created_at: new Date().toISOString(),
-          });
-        } catch (qrErr: unknown) {
-          const qrMsg = qrErr instanceof Error ? qrErr.message : String(qrErr);
-          whatsappError = whatsappError ? `${whatsappError} | QR fallback: ${qrMsg}` : qrMsg;
+      for (const cand of candidateTemplates) {
+        const langsToTry = templateLangMap.get(cand) || ['en_US', 'en'];
+        for (const lang of langsToTry) {
+          try {
+            await sendMessageToConversation(admin, accountId, {
+              conversationId,
+              messageType: 'template',
+              templateName: cand,
+              templateLanguage: lang,
+              templateParams: [lead.fullName || 'Student'],
+            });
+            whatsappSent = true;
+            whatsappTemplateUsed = cand;
+            whatsappChannelUsed = 'cloud_api';
+            whatsappError = undefined;
+            break;
+          } catch (sendErr: unknown) {
+            whatsappError = sendErr instanceof Error ? sendErr.message : String(sendErr);
+            console.warn(`[MetaLeads] Auto-reply send failed with template "${cand}" (${lang}):`, sendErr);
+          }
         }
+        if (whatsappSent) break;
       }
     }
 
@@ -1049,7 +1059,9 @@ export async function processIncomingLead(
       }).catch(() => null);
 
       const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
-      const counselorPhone = waPhone.displayPhone;
+      const agentDigits = assignedAgentPhone ? assignedAgentPhone.replace(/\D/g, '') : '';
+      const counselorPhone = assignedAgentPhone || waPhone.displayPhone;
+      const counselorWaLink = agentDigits ? `https://wa.me/${agentDigits}` : waPhone.waLink;
 
       const renderedEmail = matchedPlaybook
         ? {
@@ -1068,7 +1080,7 @@ export async function processIncomingLead(
               summaryPoints: matchedPlaybook.emailDraft.summaryPoints,
               counselorName,
               counselorPhone,
-              waLink: waPhone.waLink,
+              waLink: counselorWaLink,
             }),
             text: matchedPlaybook.emailDraft.bodyText.replace(
               /\{\{\s*(?:student_name|name)\s*\}\}/gi,

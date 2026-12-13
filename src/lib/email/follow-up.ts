@@ -6,6 +6,7 @@ import { loadEmailConfig } from '@/lib/email/config';
 import { sendEmailWithResend } from '@/lib/email/resend';
 import { loadAiConfig } from '@/lib/ai/config';
 import { getWorkspaceWhatsAppPhone } from '@/lib/whatsapp/wa-phone';
+import { loadAgentQrSession } from '@/lib/whatsapp/agent-qr';
 
 export interface FollowUpEmailContext {
   studentName: string;
@@ -474,15 +475,21 @@ export async function sendLeadFollowUpEmail(params: {
 
   const counselorUserId = lead.assigned_to || currentUserId;
   if (counselorUserId) {
-    const { data: profile } = await admin
-      .from('profiles')
-      .select('full_name, email')
-      .eq('user_id', counselorUserId)
-      .maybeSingle();
+    const [{ data: profile }, qrSession] = await Promise.all([
+      admin
+        .from('profiles')
+        .select('full_name, email')
+        .eq('user_id', counselorUserId)
+        .maybeSingle(),
+      loadAgentQrSession(admin, accountId, counselorUserId).catch(() => null),
+    ]);
 
     if (profile) {
       counselorName = profile.full_name || counselorName;
       counselorEmail = profile.email || undefined;
+    }
+    if (qrSession?.status === 'connected' && qrSession.phoneNumber) {
+      counselorPhone = qrSession.phoneNumber;
     }
   }
 
