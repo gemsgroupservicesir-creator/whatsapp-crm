@@ -82,19 +82,59 @@ export async function dispatchInboundToAiReply(
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return
 
-    // Check if this conversation belongs to a Meta campaign lead
-    const { data: leadLog } = await db
+    // Check if this conversation belongs to a CRM lead (by conversation_id, contact_id, or phone)
+    let { data: leadLog } = await db
       .from('meta_lead_logs')
       .select('id, full_name, college, course, city, campaign_name, form_name, ad_name, raw_data, assigned_to, ai_chat_enabled, notes')
+      .eq('account_id', accountId)
       .eq('conversation_id', conversationId)
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
 
+    if (!leadLog && contactId && channel === 'agent_qr') {
+      try {
+        const byContact = await db
+          .from('meta_lead_logs')
+          .select('id, full_name, college, course, city, campaign_name, form_name, ad_name, raw_data, assigned_to, ai_chat_enabled, notes')
+          .eq('account_id', accountId)
+          .eq('contact_id', contactId)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+        leadLog = byContact?.data ?? null
+
+        if (!leadLog) {
+          const { data: contactRow } = await db
+            .from('contacts')
+            .select('phone')
+            .eq('id', contactId)
+            .maybeSingle()
+          const digits = (contactRow?.phone || '').replace(/\D/g, '')
+          if (digits.length >= 7) {
+            const byPhone = await db
+              .from('meta_lead_logs')
+              .select('id, full_name, college, course, city, campaign_name, form_name, ad_name, raw_data, assigned_to, ai_chat_enabled, notes')
+              .eq('account_id', accountId)
+              .or(`phone.ilike.%${digits.slice(-10)}`)
+              .order('created_at', { ascending: false })
+              .limit(1)
+              .maybeSingle()
+            leadLog = byPhone?.data ?? null
+          }
+        }
+      } catch {
+        // Non-fatal in mocked environments
+      }
+    }
+
     const isCampaignLead = Boolean(leadLog && leadLog.ai_chat_enabled !== false)
 
-    // Deterministic, user-configured responders win over the LLM for standard threads.
-    // For campaign leads, AI auto-chat is explicitly enabled according to the campaign.
+    // Strict lead-only gate for scanned WhatsApp QR:
+    // ONLY leads' WhatsApp numbers receive AI auto-replies; personal/non-lead numbers are skipped.
+    if (channel === 'agent_qr' && !isCampaignLead) return
+
+    // Deterministic, user-configured responders win over the LLM for standard Cloud API threads.
     if (!isCampaignLead) {
       const { data: autoResponders } = await db
         .from('automations')
@@ -114,8 +154,8 @@ export async function dispatchInboundToAiReply(
     if (convErr || !conv) return
 
     // For non-campaign Cloud API threads, an assigned human owns the thread.
-    // For campaign leads or agent_qr threads, the AI acts as the counselor's digital assistant until explicitly paused ("Take over").
-    if (!isCampaignLead && channel !== 'agent_qr' && conv.assigned_agent_id) return
+    // For campaign leads (including agent_qr), AI acts as the counselor's digital assistant until paused.
+    if (!isCampaignLead && conv.assigned_agent_id) return
     if (conv.ai_autoreply_disabled) return // handed off / turned off here
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
