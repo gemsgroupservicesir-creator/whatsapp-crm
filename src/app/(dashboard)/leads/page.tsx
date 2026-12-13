@@ -258,12 +258,7 @@ export default function LeadsPage() {
   };
 
   const handleSendWhatsApp = async (lead: Lead) => {
-    const isAdminUser = userRole === "owner" || userRole === "admin";
-    const senderMode = agentQrConnected
-      ? "agent_qr"
-      : !isAdminUser
-        ? "agent_qr"
-        : undefined;
+    const senderMode = "agent_qr";
 
     try {
       setSendingWhatsAppId(lead.id);

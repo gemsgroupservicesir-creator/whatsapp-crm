@@ -13,6 +13,7 @@ import {
 } from '@/lib/whatsapp/send-message'
 import {
   loadAgentQrSession,
+  loadBridgeConfig,
   sendAgentQrMessageToConversation,
 } from '@/lib/whatsapp/agent-qr'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
@@ -183,12 +184,13 @@ export async function POST(request: Request) {
     // they explicitly chose `cloud_api`.
     let useAgentQr = sender_mode === 'agent_qr'
     if (sender_mode === undefined) {
-      const qrSession = await loadAgentQrSession(supabase, accountId, userId).catch(
-        () => null
-      )
+      const [qrSession, bridgeCfg] = await Promise.all([
+        loadAgentQrSession(supabase, accountId, userId).catch(() => null),
+        loadBridgeConfig(supabase, accountId).catch(() => null),
+      ])
       if (
-        qrSession?.status === 'connected' &&
-        qrSession.preferredChannel !== 'cloud_api'
+        (qrSession?.status === 'connected' && qrSession.preferredChannel !== 'cloud_api') ||
+        (bridgeCfg?.bridgeUrl && qrSession?.preferredChannel !== 'cloud_api')
       ) {
         useAgentQr = true
       }

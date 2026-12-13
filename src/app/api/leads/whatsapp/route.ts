@@ -145,7 +145,7 @@ export async function POST(request: Request) {
         ) {
           channel = 'agent_qr';
         }
-      } else if (requestedMode === 'agent_qr' || (isAgent && bridgeCfg)) {
+      } else if (requestedMode === 'agent_qr' || bridgeCfg) {
         return NextResponse.json(
           {
             error:
