@@ -10,6 +10,7 @@ import {
 import { parseLeadNotes } from '@/lib/leads/notes';
 import { loadAiConfig } from '@/lib/ai/config';
 import { getWorkspaceWhatsAppPhone } from '@/lib/whatsapp/wa-phone';
+import { loadAgentQrSession, loadBridgeConfig } from '@/lib/whatsapp/agent-qr';
 
 export const dynamic = 'force-dynamic';
 
@@ -122,23 +123,34 @@ export async function POST(request: Request) {
     if (body.previewOnly === true) {
       const aiConfig = await loadAiConfig(admin, effectiveAccountId).catch(() => null);
 
-      const waPhone = await getWorkspaceWhatsAppPhone(admin, effectiveAccountId);
       let counselorName = profile?.full_name || 'Senior Admissions Counselor';
-      let counselorPhone = waPhone.displayPhone;
+      let counselorPhone = '';
       let counselorEmail = profile?.email || undefined;
 
       const counselorUserId = lead.assigned_to || user.id;
-      if (counselorUserId) {
-        const { data: counselorProfile } = await admin
-          .from('profiles')
-          .select('full_name, email')
-          .eq('user_id', counselorUserId)
-          .maybeSingle();
+      const [counselorRes, qrSession, bridgeCfg] = await Promise.all([
+        counselorUserId
+          ? admin
+              .from('profiles')
+              .select('full_name, email')
+              .eq('user_id', counselorUserId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        counselorUserId
+          ? loadAgentQrSession(admin, effectiveAccountId, counselorUserId).catch(() => null)
+          : Promise.resolve(null),
+        loadBridgeConfig(admin, effectiveAccountId).catch(() => null),
+      ]);
 
-        if (counselorProfile) {
-          counselorName = counselorProfile.full_name || counselorName;
-          counselorEmail = counselorProfile.email || counselorEmail;
-        }
+      if (counselorRes.data) {
+        counselorName = counselorRes.data.full_name || counselorName;
+        counselorEmail = counselorRes.data.email || counselorEmail;
+      }
+      if (qrSession?.phoneNumber) {
+        counselorPhone = qrSession.phoneNumber;
+      } else if (!bridgeCfg?.bridgeUrl) {
+        const waPhone = await getWorkspaceWhatsAppPhone(admin, effectiveAccountId);
+        counselorPhone = waPhone.displayPhone;
       }
 
       const context: FollowUpEmailContext = {

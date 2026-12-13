@@ -10,6 +10,7 @@ import { parseLeadNotes, serializeLeadNotes, type LeadNote } from '@/lib/leads/n
 import { isUniqueViolation } from '@/lib/contacts/dedupe';
 import {
   loadAgentQrSession,
+  loadBridgeConfig,
   sendAgentQrMessageToConversation,
 } from '@/lib/whatsapp/agent-qr';
 import { getWorkspaceWhatsAppPhone } from '@/lib/whatsapp/wa-phone';
@@ -917,9 +918,11 @@ export async function processIncomingLead(
     }
   }
 
-  const assignedQrSession = assignedTo
-    ? await loadAgentQrSession(admin, accountId, assignedTo).catch(() => null)
-    : null;
+  const [assignedQrSession, bridgeConfig] = await Promise.all([
+    assignedTo ? loadAgentQrSession(admin, accountId, assignedTo).catch(() => null) : Promise.resolve(null),
+    loadBridgeConfig(admin, accountId).catch(() => null),
+  ]);
+  const bridgeConfigured = Boolean(bridgeConfig?.bridgeUrl);
   const assignedAgentConnected = assignedQrSession?.status === 'connected';
   const assignedAgentPhone = assignedQrSession?.phoneNumber?.trim() || null;
 
@@ -954,12 +957,8 @@ export async function processIncomingLead(
   );
 
   if (shouldSendWhatsApp && conversationId) {
-    // 1. Prefer the assigned agent's own connected WhatsApp QR number when available
-    if (
-      assignedTo &&
-      assignedAgentConnected &&
-      assignedQrSession?.preferredChannel !== 'cloud_api'
-    ) {
+    // 1. Use the assigned agent's own connected WhatsApp QR number
+    if (assignedTo && assignedAgentConnected) {
       try {
         await sendAgentQrMessageToConversation(admin, accountId, assignedTo, {
           conversationId,
@@ -986,10 +985,19 @@ export async function processIncomingLead(
       } catch (qrErr: unknown) {
         whatsappError = qrErr instanceof Error ? qrErr.message : String(qrErr);
       }
+    } else if (assignedTo || bridgeConfigured) {
+      whatsappError = 'Assigned agent WhatsApp QR is not connected yet';
+      initialNotes.push({
+        id: crypto.randomUUID(),
+        text: `⚠️ Counselor WhatsApp QR is not connected yet — welcome WhatsApp draft saved for ${counselorName} (Cloud API not used).`,
+        author_name: 'Agent WhatsApp',
+        author_type: 'system',
+        created_at: new Date().toISOString(),
+      });
     }
 
-    // 2. Fall back to Cloud API template if agent QR wasn't connected or failed
-    if (!whatsappSent) {
+    // 2. Only use Cloud API if workspace is NOT using Multi-Agent QR bridge and lead is unassigned
+    if (!whatsappSent && !bridgeConfigured && !assignedTo) {
       const templateLangMap = await resolveTemplateLanguageMap(admin, accountId, 'en_US');
 
       for (const cand of candidateTemplates) {
@@ -1015,32 +1023,31 @@ export async function processIncomingLead(
         }
         if (whatsappSent) break;
       }
-    }
 
-    const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
+      const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
 
-    if (whatsappSent && whatsappChannelUsed === 'cloud_api') {
-      // Ensure AI auto-reply is active on this thread for incoming replies
-      await admin
-        .from('conversations')
-        .update({ ai_autoreply_disabled: false })
-        .eq('id', conversationId);
+      if (whatsappSent && whatsappChannelUsed === 'cloud_api') {
+        await admin
+          .from('conversations')
+          .update({ ai_autoreply_disabled: false })
+          .eq('id', conversationId);
 
-      initialNotes.push({
-        id: crypto.randomUUID(),
-        text: `💬 Auto-welcome WhatsApp sent from Cloud API number ${waPhone.displayPhone} to ${formattedPhone} using template "${whatsappTemplateUsed}".`,
-        author_name: 'WhatsApp Cloud AI',
-        author_type: 'ai_agent',
-        created_at: new Date().toISOString(),
-      });
-    } else if (!whatsappSent && whatsappError) {
-      initialNotes.push({
-        id: crypto.randomUUID(),
-        text: `⚠️ Auto-welcome WhatsApp dispatch failed to ${formattedPhone}: ${whatsappError}. Welcome draft saved for agent follow-up.`,
-        author_name: 'WhatsApp Cloud AI',
-        author_type: 'system',
-        created_at: new Date().toISOString(),
-      });
+        initialNotes.push({
+          id: crypto.randomUUID(),
+          text: `💬 Auto-welcome WhatsApp sent from Cloud API number ${waPhone.displayPhone} to ${formattedPhone} using template "${whatsappTemplateUsed}".`,
+          author_name: 'WhatsApp Cloud AI',
+          author_type: 'ai_agent',
+          created_at: new Date().toISOString(),
+        });
+      } else if (!whatsappSent && whatsappError) {
+        initialNotes.push({
+          id: crypto.randomUUID(),
+          text: `⚠️ Auto-welcome WhatsApp dispatch failed to ${formattedPhone}: ${whatsappError}. Welcome draft saved for agent follow-up.`,
+          author_name: 'WhatsApp Cloud AI',
+          author_type: 'system',
+          created_at: new Date().toISOString(),
+        });
+      }
     }
   }
 
@@ -1058,10 +1065,15 @@ export async function processIncomingLead(
         requireAutoEmail: true,
       }).catch(() => null);
 
-      const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
+      const waPhone =
+        !bridgeConfigured && !assignedTo
+          ? await getWorkspaceWhatsAppPhone(admin, accountId)
+          : null;
       const agentDigits = assignedAgentPhone ? assignedAgentPhone.replace(/\D/g, '') : '';
-      const counselorPhone = assignedAgentPhone || waPhone.displayPhone;
-      const counselorWaLink = agentDigits ? `https://wa.me/${agentDigits}` : waPhone.waLink;
+      const counselorPhone = assignedAgentPhone || waPhone?.displayPhone || '';
+      const counselorWaLink = agentDigits
+        ? `https://wa.me/${agentDigits}`
+        : waPhone?.waLink || '';
 
       const renderedEmail = matchedPlaybook
         ? {

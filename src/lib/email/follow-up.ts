@@ -6,7 +6,7 @@ import { loadEmailConfig } from '@/lib/email/config';
 import { sendEmailWithResend } from '@/lib/email/resend';
 import { loadAiConfig } from '@/lib/ai/config';
 import { getWorkspaceWhatsAppPhone } from '@/lib/whatsapp/wa-phone';
-import { loadAgentQrSession } from '@/lib/whatsapp/agent-qr';
+import { loadAgentQrSession, loadBridgeConfig } from '@/lib/whatsapp/agent-qr';
 
 export interface FollowUpEmailContext {
   studentName: string;
@@ -468,29 +468,34 @@ export async function sendLeadFollowUpEmail(params: {
   const aiConfig = await loadAiConfig(admin, accountId).catch(() => null);
 
   // 4. Resolve counselor details with workspace WhatsApp Cloud AI number
-  const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
   let counselorName = 'Senior Admissions Counselor';
-  let counselorPhone = waPhone.displayPhone;
+  let counselorPhone = '';
   let counselorEmail: string | undefined;
 
   const counselorUserId = lead.assigned_to || currentUserId;
-  if (counselorUserId) {
-    const [{ data: profile }, qrSession] = await Promise.all([
-      admin
-        .from('profiles')
-        .select('full_name, email')
-        .eq('user_id', counselorUserId)
-        .maybeSingle(),
-      loadAgentQrSession(admin, accountId, counselorUserId).catch(() => null),
-    ]);
+  const [profileRes, qrSession, bridgeCfg] = await Promise.all([
+    counselorUserId
+      ? admin
+          .from('profiles')
+          .select('full_name, email')
+          .eq('user_id', counselorUserId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    counselorUserId
+      ? loadAgentQrSession(admin, accountId, counselorUserId).catch(() => null)
+      : Promise.resolve(null),
+    loadBridgeConfig(admin, accountId).catch(() => null),
+  ]);
 
-    if (profile) {
-      counselorName = profile.full_name || counselorName;
-      counselorEmail = profile.email || undefined;
-    }
-    if (qrSession?.status === 'connected' && qrSession.phoneNumber) {
-      counselorPhone = qrSession.phoneNumber;
-    }
+  if (profileRes.data) {
+    counselorName = profileRes.data.full_name || counselorName;
+    counselorEmail = profileRes.data.email || undefined;
+  }
+  if (qrSession?.phoneNumber) {
+    counselorPhone = qrSession.phoneNumber;
+  } else if (!bridgeCfg?.bridgeUrl) {
+    const waPhone = await getWorkspaceWhatsAppPhone(admin, accountId);
+    counselorPhone = waPhone.displayPhone;
   }
 
   // 5. Generate follow-up email tailored to notes
