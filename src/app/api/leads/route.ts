@@ -13,6 +13,11 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 import { parseLeadNotes, serializeLeadNotes, type LeadNote } from '@/lib/leads/notes';
 import { sendLeadFollowUpEmail } from '@/lib/email/follow-up';
 import { loadEmailConfig } from '@/lib/email/config';
+import {
+  dispatchMetaConversionWithConfig,
+  loadMetaCapiConfig,
+  mapLeadStatusToCapiEvent,
+} from '@/lib/meta/conversions-api';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -445,6 +450,40 @@ export async function PATCH(request: Request) {
         })
         .eq('account_id', profile.account_id)
         .eq('contact_id', updatedLead.contact_id);
+    }
+
+    // Dispatch Meta Conversions API event on lead_status transition if enabled
+    if (typeof body.lead_status === 'string') {
+      const mappedEvent = mapLeadStatusToCapiEvent(body.lead_status);
+      if (mappedEvent) {
+        try {
+          const capiConfig = await loadMetaCapiConfig(admin, profile.account_id).catch(() => null);
+          if (capiConfig?.enabled && capiConfig.sendOnStatusChange) {
+            const rawData =
+              updatedLead.raw_data && typeof updatedLead.raw_data === 'object'
+                ? (updatedLead.raw_data as Record<string, unknown>)
+                : {};
+            await dispatchMetaConversionWithConfig(capiConfig, {
+              eventName: mappedEvent.eventName,
+              eventId: `${mappedEvent.eventName.toLowerCase()}_${updatedLead.id}_${body.lead_status}`,
+              email: updatedLead.email,
+              phone: updatedLead.phone,
+              fullName: updatedLead.full_name,
+              city: updatedLead.city,
+              leadgenId: updatedLead.leadgen_id,
+              ctwaClid: typeof rawData.ctwa_clid === 'string' ? rawData.ctwa_clid : null,
+              customData: {
+                lead_status: body.lead_status,
+                college: updatedLead.college || undefined,
+                course: updatedLead.course || undefined,
+                campaign_name: updatedLead.campaign_name || undefined,
+              },
+            });
+          }
+        } catch (capiErr) {
+          console.warn('[Leads PATCH] Meta CAPI status event failed:', capiErr);
+        }
+      }
     }
 
     let followUpEmailResult: { sent: boolean; id?: string; subject?: string } | null = null;

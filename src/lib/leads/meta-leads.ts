@@ -18,6 +18,10 @@ import {
   findMatchingCounsellingPlaybook,
   renderCounsellingEmailHtml,
 } from '@/lib/counselling/engine';
+import {
+  dispatchMetaConversionWithConfig,
+  loadMetaCapiConfig,
+} from '@/lib/meta/conversions-api';
 
 function getAdminClient() {
   return createClient(
@@ -1169,6 +1173,44 @@ export async function processIncomingLead(
     }
   }
 
+  // 6.75. Dispatch Meta Conversions API (CAPI) Lead event if enabled
+  let capiDeliveryMeta: Record<string, unknown> | undefined;
+  try {
+    const capiConfig = await loadMetaCapiConfig(admin, accountId).catch(() => null);
+    if (capiConfig?.enabled && capiConfig.sendOnLeadCreated) {
+      const rawCtwa =
+        lead.rawFields && typeof lead.rawFields.ctwa_clid === 'string'
+          ? lead.rawFields.ctwa_clid
+          : null;
+      const capiRes = await dispatchMetaConversionWithConfig(capiConfig, {
+        eventName: 'Lead',
+        eventId: lead.leadgenId ? `lead_${lead.leadgenId}` : undefined,
+        email: lead.email,
+        phone: formattedPhone,
+        fullName: lead.fullName,
+        city: lead.city,
+        leadgenId: lead.leadgenId,
+        ctwaClid: rawCtwa,
+        customData: {
+          college: lead.college || undefined,
+          course: lead.course || undefined,
+          campaign_name: lead.campaignName || undefined,
+        },
+      });
+      capiDeliveryMeta = {
+        event_name: 'Lead',
+        event_id: capiRes.eventId,
+        success: capiRes.success,
+        events_received: capiRes.eventsReceived,
+        fbtrace_id: capiRes.fbtraceId,
+        error: capiRes.error,
+        sent_at: new Date().toISOString(),
+      };
+    }
+  } catch (capiErr) {
+    console.warn('[MetaLeads] CAPI Lead dispatch error:', capiErr);
+  }
+
   // 7. Log the lead with college, course, city, campaign, assignment info, email status, and AI auto-chat status
   await admin.from('meta_lead_logs').insert({
     account_id: accountId,
@@ -1189,6 +1231,7 @@ export async function processIncomingLead(
       ...(welcomeEmailDraft ? { welcome_email_draft: welcomeEmailDraft } : {}),
       ...(whatsappChannelUsed ? { whatsapp_channel: whatsappChannelUsed } : {}),
       ...(emailDeliveryMeta ? { email_delivery: emailDeliveryMeta } : {}),
+      ...(capiDeliveryMeta ? { capi_lead_event: capiDeliveryMeta } : {}),
     },
     notes: initialNotes.length > 0 ? serializeLeadNotes(initialNotes) : null,
     status: 'processed',

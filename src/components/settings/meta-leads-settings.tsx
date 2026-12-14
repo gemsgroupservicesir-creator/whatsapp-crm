@@ -23,6 +23,7 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MetaCapiPanel } from "@/components/settings/meta-capi-panel";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -558,6 +559,8 @@ export function MetaLeadsSettings() {
           )}
         </CardContent>
       </Card>
+
+      <MetaCapiPanel />
     </div>
   );
 }
