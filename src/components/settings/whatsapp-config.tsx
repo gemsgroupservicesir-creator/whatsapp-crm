@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/accordion';
 import type { WhatsAppConfig as WhatsAppConfigType } from '@/types';
 import { WhatsAppBridgeAdminCard } from './whatsapp-bridge-admin-card';
+import { WhatsAppCoexistenceCard } from './whatsapp-coexistence-card';
 
 const MASKED_TOKEN = '••••••••••••••••';
 
@@ -921,6 +922,12 @@ export function WhatsAppConfig() {
             </div>
           </CardContent>
         </Card>
+
+        <WhatsAppCoexistenceCard
+          connectedPhone={config?.phone_number_id || null}
+          webhookUrl={webhookUrl}
+          isConnected={Boolean(config)}
+        />
 
         {/* Attachment retention. Only meaningful once a number is
             connected, since it governs what the webhook does with
