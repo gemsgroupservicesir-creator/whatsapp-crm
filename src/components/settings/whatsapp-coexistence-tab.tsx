@@ -22,10 +22,14 @@ export function WhatsAppCoexistenceTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [livePhoneInfo, setLivePhoneInfo] = useState<{
     displayPhone?: string;
     verifiedName?: string;
+    wabaSubscribed?: boolean;
+    subscribedAppName?: string | null;
+    linkedAt?: string;
   } | null>(null);
 
   const [config, setConfig] = useState<LoadedConfig | null>(null);
@@ -42,12 +46,14 @@ export function WhatsAppCoexistenceTab() {
   const loadConfig = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfgRes, healthRes] = await Promise.all([
+      const [cfgRes, healthRes, coexRes] = await Promise.all([
         fetch('/api/whatsapp/config', { cache: 'no-store' }),
         fetch('/api/whatsapp/health', { cache: 'no-store' }),
+        fetch('/api/whatsapp/coexistence', { cache: 'no-store' }),
       ]);
       const data = await cfgRes.json().catch(() => null);
       const health = await healthRes.json().catch(() => null);
+      const coex = await coexRes.json().catch(() => null);
       if (cfgRes.ok && data?.phone_number_id) {
         setConfig(data);
         setPhoneNumberId(data.phone_number_id || '');
@@ -56,7 +62,15 @@ export function WhatsAppCoexistenceTab() {
       } else {
         setConfig(null);
       }
-      if (healthRes.ok && health?.connected) {
+      if (coexRes.ok && coex?.coexistence?.linked) {
+        setLivePhoneInfo({
+          displayPhone: coex.coexistence.displayPhone || health?.phone_info?.display_phone_number,
+          verifiedName: coex.coexistence.verifiedName || health?.phone_info?.verified_name,
+          wabaSubscribed: Boolean(coex.coexistence.wabaSubscribed),
+          subscribedAppName: coex.coexistence.subscribedAppName || null,
+          linkedAt: coex.coexistence.linkedAt,
+        });
+      } else if (healthRes.ok && health?.connected) {
         setLivePhoneInfo({
           displayPhone: health.phone_info?.display_phone_number || undefined,
           verifiedName: health.phone_info?.verified_name || undefined,
@@ -73,6 +87,37 @@ export function WhatsAppCoexistenceTab() {
     void loadConfig();
   }, [loadConfig]);
 
+  const handleOneClickLink = async () => {
+    setLinking(true);
+    try {
+      const res = await fetch('/api/whatsapp/coexistence', {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to link WhatsApp Coexistence');
+        return;
+      }
+      const c = data.coexistence;
+      setLivePhoneInfo({
+        displayPhone: c?.displayPhone || undefined,
+        verifiedName: c?.verifiedName || undefined,
+        wabaSubscribed: Boolean(c?.wabaSubscribed),
+        subscribedAppName: c?.subscribedAppName || null,
+        linkedAt: c?.linkedAt,
+      });
+      toast.success(
+        c?.displayPhone
+          ? `WhatsApp linked for Coexistence on ${c.displayPhone}${c.verifiedName ? ` (${c.verifiedName})` : ''}!`
+          : 'WhatsApp linked for Coexistence!'
+      );
+    } catch {
+      toast.error('Failed to link WhatsApp Coexistence');
+    } finally {
+      setLinking(false);
+    }
+  };
+
   const handleTestConnection = async () => {
     setVerifying(true);
     try {
@@ -81,7 +126,11 @@ export function WhatsAppCoexistenceTab() {
       if (res.ok && health?.connected) {
         const display = health.phone_info?.display_phone_number;
         const name = health.phone_info?.verified_name;
-        setLivePhoneInfo({ displayPhone: display, verifiedName: name });
+        setLivePhoneInfo((prev) => ({
+          ...prev,
+          displayPhone: display,
+          verifiedName: name,
+        }));
         toast.success(
           display
             ? `WhatsApp Coexistence active on ${display}${name ? ` (${name})` : ''}!`
@@ -148,6 +197,42 @@ export function WhatsAppCoexistenceTab() {
         title="WhatsApp Business App Coexistence"
         description="Connect your official WhatsApp Business mobile number directly so your phone, up to 4 companion devices, and WACRM stay synced in real time via smb_message_echoes."
       />
+
+      {/* One-Click Link Card */}
+      <Card className="border-emerald-500/30 bg-emerald-500/5">
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 py-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-semibold text-foreground">
+                One-Click Link WhatsApp Coexistence
+              </p>
+              {livePhoneInfo?.linkedAt && (
+                <Badge className="bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15 text-[11px]">
+                  Linked{livePhoneInfo.wabaSubscribed ? ' • WABA Subscribed' : ''}
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {isConnected
+                ? `Saved number: ${livePhoneInfo?.displayPhone || config?.phone_number_id}${livePhoneInfo?.verifiedName ? ` (${livePhoneInfo.verifiedName})` : ''} — click once to link & activate Meta WABA webhook sync.`
+                : 'Save your Phone Number ID & Access Token below first, then click once to link.'}
+            </p>
+          </div>
+          <Button
+            type="button"
+            onClick={handleOneClickLink}
+            disabled={loading || linking || !isConnected}
+            className="bg-emerald-600 text-white hover:bg-emerald-700"
+          >
+            {linking ? (
+              <Loader2 className="mr-1.5 size-4 animate-spin" />
+            ) : (
+              <PlugZap className="mr-1.5 size-4" />
+            )}
+            {linking ? 'Linking WhatsApp...' : 'Link WhatsApp Now (1-Click)'}
+          </Button>
+        </CardContent>
+      </Card>
 
       <Card className="border-border bg-card">
         <CardHeader>
