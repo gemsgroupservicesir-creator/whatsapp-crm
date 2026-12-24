@@ -373,7 +373,7 @@ export async function dispatchInboundToAiReply(
     // another inbound just took the last slot, `claimed` is false and we
     // skip the send. (We consume a slot slightly before the send lands —
     // fail-safe: under-reply rather than over-reply.)
-    const { data: claimed, error: claimErr } = await db.rpc(
+    let { data: claimed, error: claimErr } = await db.rpc(
       'claim_ai_reply_slot',
       {
         conversation_id: conversationId,
@@ -388,6 +388,23 @@ export async function dispatchInboundToAiReply(
       console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
       return
     }
+
+    // `claim_ai_reply_slot` requires `assigned_agent_id IS NULL`. For CRM leads
+    // and agent_qr threads, an agent IS assigned while AI acts as their
+    // assistant — claim the slot atomically via optimistic concurrency instead.
+    if (claimed !== true && (isCampaignLead || channel === 'agent_qr') && conv.assigned_agent_id) {
+      const { data: slotRow } = await db
+        .from('conversations')
+        .update({ ai_reply_count: conv.ai_reply_count + 1 })
+        .eq('id', conversationId)
+        .eq('ai_reply_count', conv.ai_reply_count)
+        .eq('ai_autoreply_disabled', false)
+        .lt('ai_reply_count', config.autoReplyMaxPerConversation)
+        .select('id')
+        .maybeSingle()
+      claimed = Boolean(slotRow?.id)
+    }
+
     if (claimed !== true) return
 
     const qrTargetUserId = agentUserId || conv.assigned_agent_id || configOwnerUserId
