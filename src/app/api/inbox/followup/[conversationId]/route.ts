@@ -5,6 +5,7 @@ import {
   generateAndSendConversationFollowup,
   saveAutoFollowupConfig,
 } from '@/lib/inbox/auto-followup';
+import { SendMessageError } from '@/lib/whatsapp/send-message';
 import type { AutoFollowupConfig } from '@/types';
 
 type Params = { params: Promise<{ conversationId: string }> };
@@ -119,6 +120,19 @@ export async function POST(request: Request, { params }: Params) {
       auto_followup: config,
     });
   } catch (err) {
+    if (err instanceof SendMessageError) {
+      return NextResponse.json(
+        { error: err.message },
+        { status: err.status },
+      );
+    }
+    if (err instanceof Error && err.name !== 'UnauthorizedError' && err.name !== 'ForbiddenError') {
+      console.error('[inbox/followup] error:', err);
+      return NextResponse.json(
+        { error: err.message || 'Failed to process follow-up' },
+        { status: 400 },
+      );
+    }
     return toErrorResponse(err);
   }
 }

@@ -7,12 +7,14 @@ import { generateReply } from '@/lib/ai/generate';
 import { buildSystemPrompt } from '@/lib/ai/defaults';
 import {
   loadAgentQrSession,
+  loadBridgeConfig,
   sendAgentQrMessageToConversation,
 } from '@/lib/whatsapp/agent-qr';
+import { loadAccountMetaCredentials } from '@/lib/flows/meta-send';
 import {
-  engineSendText,
-  loadAccountMetaCredentials,
-} from '@/lib/flows/meta-send';
+  sendMessageToConversation,
+  SendMessageError,
+} from '@/lib/whatsapp/send-message';
 
 export const AUTO_FOLLOWUP_FIELD_NAME = '__inbox_auto_followup__';
 
@@ -271,49 +273,60 @@ export async function generateAndSendConversationFollowup(args: {
     contactName,
   );
 
-  // Prefer the assigned agent's or acting user's connected WhatsApp QR first
+  // Prefer the assigned agent's or acting user's WhatsApp QR (matching /api/whatsapp/send)
   const preferredAgentId =
     (conv.assigned_agent_id as string | null) || actingUserId;
-  let qrSession = await loadAgentQrSession(
-    admin,
-    accountId,
-    preferredAgentId,
-  ).catch(() => null);
+  const [preferredQr, actingQr, bridgeCfg] = await Promise.all([
+    loadAgentQrSession(admin, accountId, preferredAgentId).catch(() => null),
+    preferredAgentId !== actingUserId
+      ? loadAgentQrSession(admin, accountId, actingUserId).catch(() => null)
+      : Promise.resolve(null),
+    loadBridgeConfig(admin, accountId).catch(() => null),
+  ]);
 
-  if (qrSession?.status !== 'connected' && preferredAgentId !== actingUserId) {
-    qrSession = await loadAgentQrSession(
-      admin,
-      accountId,
-      actingUserId,
-    ).catch(() => null);
-  }
+  const activeQr =
+    preferredQr?.status === 'connected'
+      ? preferredQr
+      : actingQr?.status === 'connected'
+        ? actingQr
+        : preferredQr || actingQr;
 
-  if (qrSession?.status === 'connected') {
+  const shouldTryQr =
+    activeQr?.preferredChannel !== 'cloud_api' &&
+    (activeQr?.status === 'connected' || Boolean(bridgeCfg?.bridgeUrl));
+
+  let qrError: unknown = null;
+  if (shouldTryQr) {
     const qrSenderId =
-      qrSession.userId || preferredAgentId || actingUserId;
-    const result = await sendAgentQrMessageToConversation(
-      admin,
-      accountId,
-      qrSenderId,
-      {
-        conversationId,
-        messageType: 'text',
-        contentText: text,
-        senderId: qrSenderId,
-      },
-    );
+      activeQr?.userId || preferredAgentId || actingUserId;
+    try {
+      const result = await sendAgentQrMessageToConversation(
+        admin,
+        accountId,
+        qrSenderId,
+        {
+          conversationId,
+          messageType: 'text',
+          contentText: text,
+          senderId: qrSenderId,
+        },
+      );
 
-    const { data: latestMsg } = await admin
-      .from('messages')
-      .select('*')
-      .eq('id', result.messageId)
-      .maybeSingle();
+      const { data: latestMsg } = await admin
+        .from('messages')
+        .select('*')
+        .eq('id', result.messageId)
+        .maybeSingle();
 
-    return {
-      message: (latestMsg as Message) ?? null,
-      text,
-      channel: 'agent_qr',
-    };
+      return {
+        message: (latestMsg as Message) ?? null,
+        text,
+        channel: 'agent_qr',
+      };
+    } catch (err) {
+      qrError = err;
+      console.warn('[auto-followup] QR send failed, checking Cloud API fallback:', err);
+    }
   }
 
   // Fallback to Workspace Cloud API
@@ -321,26 +334,27 @@ export async function generateAndSendConversationFollowup(args: {
     () => null,
   );
   if (!creds) {
-    throw new Error(
+    if (qrError instanceof Error) {
+      throw qrError;
+    }
+    throw new SendMessageError(
+      'NOT_CONFIGURED',
       'No connected WhatsApp QR or Cloud API found. Please scan your WhatsApp QR first.',
+      400,
     );
   }
 
-  const sent = await engineSendText({
-    accountId,
+  const sent = await sendMessageToConversation(admin, accountId, {
     conversationId,
-    contactId: conv.contact_id as string,
-    text,
-    userId: actingUserId,
+    messageType: 'text',
+    contentText: text,
+    senderId: actingUserId,
   });
 
   const { data: latestMsg } = await admin
     .from('messages')
     .select('*')
-    .eq('conversation_id', conversationId)
-    .eq('whatsapp_message_id', sent.whatsapp_message_id)
-    .order('created_at', { ascending: false })
-    .limit(1)
+    .eq('id', sent.messageId)
     .maybeSingle();
 
   return {
