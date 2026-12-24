@@ -18,6 +18,12 @@ import {
   normalizePairingPhone,
   shouldReuseActiveRuntime,
 } from './session-policy.mjs';
+import {
+  backupSessionNow,
+  deleteSessionBackup,
+  restoreAllSessionsFromSupabase,
+  scheduleSessionBackup,
+} from './supabase-sessions.mjs';
 
 const PORT = Number(process.env.PORT || 3001);
 const API_KEY = (process.env.WA_BRIDGE_API_KEY || '').trim();
@@ -346,6 +352,7 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
     if (rt.sock !== sock) return;
     if (state.creds?.account) rt.hasAccount = true;
     await saveCreds();
+    scheduleSessionBackup(cleanId, dir);
   });
 
   sock.ev.on('connection.update', async (update) => {
@@ -407,6 +414,7 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
         pushName: rt.pushName,
         jid: rt.jid,
       });
+      void backupSessionNow(cleanId, dir);
     }
 
     if (connection === 'close') {
@@ -464,6 +472,7 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
           status: 'disconnected',
           lastError: rt.lastError,
         });
+        void deleteSessionBackup(cleanId);
         return;
       }
 
@@ -822,6 +831,7 @@ app.post('/messages/send', requireBridgeAuth, async (req, res) => {
 
 async function restoreSavedSessions() {
   await fs.mkdir(SESSIONS_DIR, { recursive: true });
+  await restoreAllSessionsFromSupabase(SESSIONS_DIR);
   const entries = await fs.readdir(SESSIONS_DIR, { withFileTypes: true }).catch(() => []);
   for (const ent of entries) {
     if (!ent.isDirectory()) continue;

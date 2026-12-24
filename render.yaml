@@ -20,3 +20,7 @@ services:
         value: https://whatsapp-crm-beta-seven.vercel.app/api/whatsapp/bridge/webhook
       - key: WA_BRIDGE_API_KEY
         generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
