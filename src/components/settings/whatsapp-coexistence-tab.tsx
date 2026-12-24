@@ -21,7 +21,12 @@ interface LoadedConfig {
 export function WhatsAppCoexistenceTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [livePhoneInfo, setLivePhoneInfo] = useState<{
+    displayPhone?: string;
+    verifiedName?: string;
+  } | null>(null);
 
   const [config, setConfig] = useState<LoadedConfig | null>(null);
   const [phoneNumberId, setPhoneNumberId] = useState('');
@@ -37,15 +42,25 @@ export function WhatsAppCoexistenceTab() {
   const loadConfig = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/whatsapp/config', { cache: 'no-store' });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.phone_number_id) {
+      const [cfgRes, healthRes] = await Promise.all([
+        fetch('/api/whatsapp/config', { cache: 'no-store' }),
+        fetch('/api/whatsapp/health', { cache: 'no-store' }),
+      ]);
+      const data = await cfgRes.json().catch(() => null);
+      const health = await healthRes.json().catch(() => null);
+      if (cfgRes.ok && data?.phone_number_id) {
         setConfig(data);
         setPhoneNumberId(data.phone_number_id || '');
         setWabaId(data.waba_id || '');
         setVerifyToken(data.verify_token || '');
       } else {
         setConfig(null);
+      }
+      if (healthRes.ok && health?.connected) {
+        setLivePhoneInfo({
+          displayPhone: health.phone_info?.display_phone_number || undefined,
+          verifiedName: health.phone_info?.verified_name || undefined,
+        });
       }
     } catch {
       setConfig(null);
@@ -57,6 +72,30 @@ export function WhatsAppCoexistenceTab() {
   useEffect(() => {
     void loadConfig();
   }, [loadConfig]);
+
+  const handleTestConnection = async () => {
+    setVerifying(true);
+    try {
+      const res = await fetch('/api/whatsapp/health', { cache: 'no-store' });
+      const health = await res.json().catch(() => ({}));
+      if (res.ok && health?.connected) {
+        const display = health.phone_info?.display_phone_number;
+        const name = health.phone_info?.verified_name;
+        setLivePhoneInfo({ displayPhone: display, verifiedName: name });
+        toast.success(
+          display
+            ? `WhatsApp Coexistence active on ${display}${name ? ` (${name})` : ''}!`
+            : 'WhatsApp connection verified!'
+        );
+      } else {
+        toast.error(health?.message || 'WhatsApp credentials could not be verified');
+      }
+    } catch {
+      toast.error('Failed to verify WhatsApp connection');
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,14 +158,17 @@ export function WhatsAppCoexistenceTab() {
                 Direct WhatsApp Business Connection
               </CardTitle>
               <CardDescription className="text-muted-foreground">
-                Enter your Meta WhatsApp Business API credentials for the same phone number you use
-                on your WhatsApp Business mobile app.
+                Using your saved Meta WhatsApp Business API credentials
+                {livePhoneInfo?.displayPhone
+                  ? ` (${livePhoneInfo.displayPhone}${livePhoneInfo.verifiedName ? ` • ${livePhoneInfo.verifiedName}` : ''})`
+                  : ''}
+                .
               </CardDescription>
             </div>
             {isConnected ? (
               <Badge className="gap-1 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15">
                 <CheckCircle2 className="size-3" />
-                Connected ({config?.phone_number_id})
+                Connected ({livePhoneInfo?.displayPhone || config?.phone_number_id})
               </Badge>
             ) : (
               <Badge variant="outline" className="gap-1 text-muted-foreground">
@@ -187,7 +229,7 @@ export function WhatsAppCoexistenceTab() {
                     disabled={loading || saving}
                     placeholder={
                       isConnected
-                        ? '•••••••••••• (enter token to update)'
+                        ? '•••••••••••• (saved, leave blank to keep)'
                         : 'EAAG...'
                     }
                     className="bg-muted border-border pr-9 font-mono text-xs"
@@ -218,7 +260,22 @@ export function WhatsAppCoexistenceTab() {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2">
+              {isConnected && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleTestConnection}
+                  disabled={loading || verifying || saving}
+                >
+                  {verifying ? (
+                    <Loader2 className="mr-1.5 size-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="mr-1.5 size-4 text-emerald-500" />
+                  )}
+                  Verify Saved Connection
+                </Button>
+              )}
               <Button type="submit" disabled={loading || saving}>
                 {saving ? (
                   <Loader2 className="mr-1.5 size-4 animate-spin" />
@@ -233,7 +290,7 @@ export function WhatsAppCoexistenceTab() {
       </Card>
 
       <WhatsAppCoexistenceCard
-        connectedPhone={config?.phone_number_id || null}
+        connectedPhone={livePhoneInfo?.displayPhone || config?.phone_number_id || null}
         webhookUrl={webhookUrl}
         isConnected={isConnected}
       />
