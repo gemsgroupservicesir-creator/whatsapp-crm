@@ -204,6 +204,14 @@ export interface Conversation {
   ai_autoreply_disabled?: boolean;
   ai_reply_count?: number;
   ai_handoff_summary?: string | null;
+  auto_followup?: AutoFollowupConfig | null;
+}
+
+export interface AutoFollowupConfig {
+  enabled: boolean;
+  intervalHours: number;
+  nextRunAt?: string | null;
+  lastSentAt?: string | null;
 }
 
 // ============================================================

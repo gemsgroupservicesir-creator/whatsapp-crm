@@ -37,7 +37,10 @@ import {
   LayoutTemplate,
   QrCode,
   Smartphone,
+  Kanban,
+  List,
 } from "lucide-react";
+import { LeadsKanbanBoard } from "@/components/leads/leads-kanban-board";
 import {
   AgentQrConnectDialog,
   type AgentSessionPayload,
@@ -153,6 +156,27 @@ export default function LeadsPage() {
   const [userRole, setUserRole] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const initialTabSetRef = useRef(false);
+  const [viewMode, setViewMode] = useState<"kanban" | "table">("kanban");
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("wacrm_leads_view_mode");
+      if (saved === "table" || saved === "kanban") {
+        setViewMode(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleViewModeChange = (mode: "kanban" | "table") => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem("wacrm_leads_view_mode", mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Filters
   const [search, setSearch] = useState("");
@@ -1486,18 +1510,52 @@ export default function LeadsPage() {
                   ))}
                 </select>
               )}
+
+              {/* Kanban / Table View Toggle */}
+              <div className="inline-flex h-9 items-center rounded-md border border-input bg-background p-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleViewModeChange("kanban")}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors",
+                    viewMode === "kanban"
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <Kanban className="h-3.5 w-3.5" />
+                  Kanban
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleViewModeChange("table")}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded px-2.5 text-xs font-medium transition-colors",
+                    viewMode === "table"
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  Table
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Leads Table */}
-          <Card className="border-border">
-            <CardContent className="p-0">
-              {loading ? (
+          {/* Leads Kanban or Table */}
+          {loading ? (
+            <Card className="border-border">
+              <CardContent className="p-0">
                 <div className="py-16 flex flex-col items-center justify-center text-muted-foreground gap-2">
                   <RefreshCw className="h-6 w-6 animate-spin text-primary" />
                   <p className="text-sm">Loading leads...</p>
                 </div>
-              ) : leads.length === 0 ? (
+              </CardContent>
+            </Card>
+          ) : leads.length === 0 ? (
+            <Card className="border-border">
+              <CardContent className="p-0">
                 <div className="py-16 flex flex-col items-center justify-center text-center p-6 gap-3">
                   <div className="h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center text-primary">
                     <UserCheck className="h-6 w-6" />
@@ -1518,7 +1576,26 @@ export default function LeadsPage() {
                     Simulate Test Lead
                   </Button>
                 </div>
-              ) : (
+              </CardContent>
+            </Card>
+          ) : viewMode === "kanban" ? (
+            <LeadsKanbanBoard
+              leads={leads}
+              agents={agents}
+              isAdminOrOwner={isAdminOrOwner}
+              openingChatId={openingChatId}
+              onStatusChange={handleStatusChange}
+              onAssignAgent={handleAssignAgent}
+              onOpenChat={handleOpenLeadChat}
+              onOpenNotes={handleOpenNotes}
+              onOpenDetails={(lead) => {
+                setSelectedLead(lead);
+                setIsDetailsOpen(true);
+              }}
+            />
+          ) : (
+          <Card className="border-border">
+            <CardContent className="p-0">
                 <div className="overflow-x-auto">
                   <Table>
                     <TableHeader>
@@ -1964,9 +2041,9 @@ export default function LeadsPage() {
                     </TableBody>
                   </Table>
                 </div>
-              )}
             </CardContent>
           </Card>
+          )}
         </div>
       )}
 

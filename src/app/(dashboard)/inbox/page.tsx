@@ -5,7 +5,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
+import type {
+  AutoFollowupConfig,
+  Conversation,
+  Message,
+  Contact,
+  ConversationStatus,
+} from "@/types";
 import { useRealtime } from "@/hooks/use-realtime";
 import { ConversationList } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
@@ -597,6 +603,40 @@ function InboxPageInner() {
     [activeConversation]
   );
 
+  const handleAiChange = useCallback(
+    (conversationId: string, disabled: boolean) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId
+            ? { ...c, ai_autoreply_disabled: disabled }
+            : c
+        )
+      );
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation((prev) =>
+          prev ? { ...prev, ai_autoreply_disabled: disabled } : prev
+        );
+      }
+    },
+    [activeConversation]
+  );
+
+  const handleAutoFollowupChange = useCallback(
+    (conversationId: string, config: AutoFollowupConfig) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conversationId ? { ...c, auto_followup: config } : c
+        )
+      );
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation((prev) =>
+          prev ? { ...prev, auto_followup: config } : prev
+        );
+      }
+    },
+    [activeConversation]
+  );
+
   const agentQrConnected = agentSession?.session?.status === "connected";
   const agentQrPhone = agentSession?.session?.phoneNumber ?? null;
 
@@ -694,6 +734,8 @@ function InboxPageInner() {
             onUpdateMessage={handleUpdateMessage}
             onStatusChange={handleStatusChange}
             onAssignChange={handleAssignChange}
+            onAiChange={handleAiChange}
+            onAutoFollowupChange={handleAutoFollowupChange}
             onBack={handleCloseConversation}
             resyncToken={resyncToken}
             onRefresh={handleManualRefresh}

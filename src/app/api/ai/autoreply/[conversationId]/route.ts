@@ -46,6 +46,7 @@ export async function POST(request: Request, { params }: Params) {
     }
     const paused = body.paused as boolean
     const assignToMe = body.assign_to_me === true
+    const preserveAssignment = body.preserve_assignment === true
 
     // Confirm the conversation is in the caller's account before writing.
     const { data: conv, error: convErr } = await supabase
@@ -71,15 +72,16 @@ export async function POST(request: Request, { params }: Params) {
       if (assignToMe) update.assigned_agent_id = userId
     } else {
       // Resuming hands the thread back to the bot: clear pause and handoff note.
-      // For general conversations, unassign. For campaign leads, preserve the counselor assignment.
-      const { data: leadLog } = await supabase
-        .from('meta_lead_logs')
-        .select('assigned_to')
-        .eq('conversation_id', conversationId)
-        .maybeSingle()
+      if (!preserveAssignment) {
+        const { data: leadLog } = await supabase
+          .from('meta_lead_logs')
+          .select('assigned_to')
+          .eq('conversation_id', conversationId)
+          .maybeSingle()
 
-      if (!leadLog?.assigned_to) {
-        update.assigned_agent_id = null
+        if (!leadLog?.assigned_to) {
+          update.assigned_agent_id = null
+        }
       }
       update.ai_reply_count = 0
       update.ai_handoff_summary = null

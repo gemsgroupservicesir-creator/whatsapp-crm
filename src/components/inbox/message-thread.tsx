@@ -8,6 +8,7 @@ import { PresenceDot } from "@/components/presence/presence-dot";
 import { presenceLabel } from "@/lib/presence";
 import { cn } from "@/lib/utils";
 import type {
+  AutoFollowupConfig,
   Conversation,
   Message,
   MessageReaction,
@@ -104,6 +105,11 @@ interface MessageThreadProps {
     conversationId: string,
     assignedAgentId: string | null,
   ) => void;
+  onAiChange?: (conversationId: string, disabled: boolean) => void;
+  onAutoFollowupChange?: (
+    conversationId: string,
+    config: AutoFollowupConfig,
+  ) => void;
   agentSession?: AgentSessionPayload | null;
   onOpenAgentQr?: () => void;
   onOpenNewChat?: () => void;
@@ -193,6 +199,8 @@ export function MessageThread({
   onUpdateMessage,
   onStatusChange,
   onAssignChange,
+  onAiChange,
+  onAutoFollowupChange,
   onBack,
   resyncToken = 0,
   onRefresh,
@@ -1330,6 +1338,26 @@ export function MessageThread({
         </div>
       </div>
 
+      {/* Modern AI Auto-Reply + Auto Follow-Up control bar */}
+      <AiThreadBanner
+        conversationId={conversation.id}
+        disabled={conversation.ai_autoreply_disabled ?? false}
+        handoffSummary={conversation.ai_handoff_summary}
+        assignedAgentId={assignedAgentId}
+        currentUserId={user?.id}
+        autoFollowup={conversation.auto_followup}
+        onChange={(patch) => {
+          onAiChange?.(conversation.id, patch.ai_autoreply_disabled);
+          if ("assigned_agent_id" in patch) {
+            onAssignChange(conversation.id, patch.assigned_agent_id ?? null);
+          }
+        }}
+        onAutoFollowupChange={(cfg) =>
+          onAutoFollowupChange?.(conversation.id, cfg)
+        }
+        onFollowupSent={(msg) => onNewMessage(msg)}
+      />
+
       {/* Messages Area */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
         {loading ? (
@@ -1417,22 +1445,6 @@ export function MessageThread({
           </div>
         )}
       </div>
-
-      {/* AI auto-reply banner — take over an active bot, or resume it
-          after a handoff. Renders nothing unless the account has
-          auto-reply configured. */}
-      <AiThreadBanner
-        conversationId={conversation.id}
-        disabled={conversation.ai_autoreply_disabled ?? false}
-        handoffSummary={conversation.ai_handoff_summary}
-        assignedAgentId={assignedAgentId}
-        currentUserId={user?.id}
-        onChange={(patch) => {
-          if ("assigned_agent_id" in patch) {
-            onAssignChange(conversation.id, patch.assigned_agent_id ?? null);
-          }
-        }}
-      />
 
       {/* Composer */}
       {activeSenderMode === "agent_qr" ? (

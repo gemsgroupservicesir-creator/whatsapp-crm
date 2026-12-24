@@ -6,6 +6,7 @@ import {
   normalizeConversation,
 } from '@/lib/inbox/conversations';
 import { listAccountAgentQrSessions } from '@/lib/whatsapp/agent-qr';
+import { loadAutoFollowupMap } from '@/lib/inbox/auto-followup';
 import type { Conversation, ConversationAssignedAgent } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -87,8 +88,15 @@ export async function GET(request: Request) {
       if (!row) {
         return NextResponse.json({ conversation: null }, { status: 404 });
       }
+      const conv = attachAgent(row);
+      const followupMap = conv.contact_id
+        ? await loadAutoFollowupMap(admin, accountId, [conv.contact_id]).catch(() => new Map())
+        : new Map();
       return NextResponse.json({
-        conversation: attachAgent(row),
+        conversation: {
+          ...conv,
+          auto_followup: followupMap.get(conv.contact_id) ?? null,
+        },
         currentUserId: userId,
         userRole: role,
       });
@@ -115,7 +123,20 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    const conversations = (data || []).map(attachAgent);
+    const baseConversations = (data || []).map(attachAgent);
+    const contactIds = Array.from(
+      new Set(baseConversations.map((c) => c.contact_id).filter(Boolean)),
+    );
+    const followupMap = await loadAutoFollowupMap(
+      admin,
+      accountId,
+      contactIds,
+    ).catch(() => new Map());
+
+    const conversations = baseConversations.map((c) => ({
+      ...c,
+      auto_followup: followupMap.get(c.contact_id) ?? null,
+    }));
 
     return NextResponse.json({
       conversations,

@@ -21,6 +21,8 @@ import {
   Smartphone,
   Phone,
   UserCheck,
+  Bot,
+  Repeat,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
@@ -622,15 +624,20 @@ function ConversationItem({
       })
     : "";
 
+  const aiActive = !conversation.ai_autoreply_disabled;
+  const followupActive = Boolean(conversation.auto_followup?.enabled);
+
   return (
     <button
       onClick={handleClick}
       className={cn(
-        "flex w-full items-start gap-3 px-3 py-3 text-left transition-colors hover:bg-muted/50",
-        isActive && "border-l-2 border-primary bg-muted/70"
+        "mx-2 my-0.5 flex w-[calc(100%-1rem)] items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-all hover:bg-muted/60",
+        isActive
+          ? "bg-primary/10 ring-1 ring-primary/30 shadow-xs"
+          : "bg-transparent"
       )}
     >
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
+      <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold text-foreground">
         {contact?.avatar_url ? (
           <img
             src={contact.avatar_url}
@@ -640,11 +647,18 @@ function ConversationItem({
         ) : (
           initials
         )}
+        <span
+          className={cn(
+            "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-card",
+            STATUS_COLORS[conversation.status]
+          )}
+          title={conversation.status}
+        />
       </div>
 
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm font-medium text-foreground">
+          <span className="truncate text-sm font-semibold text-foreground">
             {displayName}
           </span>
           <span className="shrink-0 text-[10px] text-muted-foreground">{timeAgo}</span>
@@ -656,7 +670,7 @@ function ConversationItem({
               <span className="truncate">{contact.phone}</span>
             </p>
             {showAgentOwner && (
-              <span className="shrink-0 truncate max-w-28 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="shrink-0 truncate max-w-28 rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 {conversation.assigned_agent?.fullName || "Unassigned"}
               </span>
             )}
@@ -667,23 +681,34 @@ function ConversationItem({
             {conversation.assigned_agent?.fullName || "Unassigned"}
           </p>
         )}
-        <div className="mt-0.5 flex items-center justify-between gap-2">
+        <div className="mt-1 flex items-center justify-between gap-2">
           <p className="truncate text-xs text-muted-foreground">
             {conversation.last_message_text || t("noMessagesYet")}
           </p>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {aiActive && (
+              <span
+                className="inline-flex items-center gap-0.5 rounded-full bg-primary/15 px-1.5 py-0.5 text-[9px] font-semibold text-primary"
+                title="AI Auto-Reply enabled"
+              >
+                <Bot className="h-2.5 w-2.5" />
+                AI
+              </span>
+            )}
+            {followupActive && (
+              <span
+                className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-600 dark:text-emerald-400"
+                title={`Auto Follow-Up every ${conversation.auto_followup?.intervalHours ?? 24}h`}
+              >
+                <Repeat className="h-2.5 w-2.5" />
+                {conversation.auto_followup?.intervalHours ?? 24}h
+              </span>
+            )}
             {conversation.unread_count > 0 && (
               <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
                 {conversation.unread_count}
               </span>
             )}
-            <span
-              className={cn(
-                "h-2 w-2 rounded-full",
-                STATUS_COLORS[conversation.status]
-              )}
-              title={conversation.status}
-            />
           </div>
         </div>
       </div>
