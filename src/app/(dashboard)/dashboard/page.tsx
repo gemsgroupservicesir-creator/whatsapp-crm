@@ -30,6 +30,7 @@ import { PipelineCard } from '@/components/dashboard/pipeline-card'
 import { ReplyQueueCard } from '@/components/dashboard/reply-queue-card'
 import { SetupChecklist } from '@/components/dashboard/setup-checklist'
 import { TeamCard } from '@/components/dashboard/team-card'
+import { BeginnerQuickStart } from '@/components/dashboard/beginner-quick-start'
 import { CrmAiIntelligence } from '@/components/agents/crm-ai-intelligence'
 
 const POLL_MS = 60_000
@@ -55,8 +56,30 @@ function DashboardPageInner() {
   const [activity, setActivity] = useState<ActivityItem[] | null>(null)
   const [activityLoading, setActivityLoading] = useState(true)
   const [now, setNow] = useState(() => Date.now())
+  const [showFullAnalytics, setShowFullAnalytics] = useState(false)
   const requestRef = useRef(0)
   const debounceRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem('wacrm_dashboard_full_analytics')
+      if (saved === '1') setShowFullAnalytics(true)
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
+
+  const toggleFullAnalytics = () => {
+    setShowFullAnalytics((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('wacrm_dashboard_full_analytics', next ? '1' : '0')
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
 
   const refresh = useCallback((days: OverviewRange) => {
     const request = ++requestRef.current
@@ -143,37 +166,54 @@ function DashboardPageInner() {
   }
 
   return (
-    <div className="space-y-4">
-      <OverviewHeader
-        data={data}
-        now={now}
-        name={profile?.full_name ?? null}
-        range={range}
-        onRangeChange={handleRangeChange}
-      />
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <OverviewHeader
+            data={data}
+            now={now}
+            name={profile?.full_name ?? null}
+            range={range}
+            onRangeChange={handleRangeChange}
+          />
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={toggleFullAnalytics}
+          className="shrink-0 text-xs"
+        >
+          {showFullAnalytics ? 'Simple View' : 'Show Full Analytics'}
+        </Button>
+      </div>
+
+      <BeginnerQuickStart />
 
       {data && needsSetup(data.setup) ? (
         <SetupChecklist setup={data.setup} />
       ) : (
         <>
-          <AttentionRow data={data} now={now} onlineCount={onlineCount} />
-          <CrmAiIntelligence compact />
           <KpiRow data={data} currency={defaultCurrency} />
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-            <MessageVolumeCard data={data} />
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <ReplyQueueCard data={data} now={now} />
+            <ActivityFeed items={activity} loading={activityLoading} />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-            <PipelineCard data={data} currency={defaultCurrency} />
-            <TeamCard data={data} now={now} />
-            <div className="lg:col-span-2 2xl:col-span-1">
-              <CampaignsCard data={data} />
+          {showFullAnalytics && (
+            <div className="space-y-4 pt-2">
+              <AttentionRow data={data} now={now} onlineCount={onlineCount} />
+              <CrmAiIntelligence compact />
+              <MessageVolumeCard data={data} />
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+                <PipelineCard data={data} currency={defaultCurrency} />
+                <TeamCard data={data} now={now} />
+                <div className="lg:col-span-2 2xl:col-span-1">
+                  <CampaignsCard data={data} />
+                </div>
+              </div>
             </div>
-          </div>
-
-          <ActivityFeed items={activity} loading={activityLoading} />
+          )}
         </>
       )}
     </div>
