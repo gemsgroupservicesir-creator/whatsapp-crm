@@ -497,72 +497,125 @@ async function _startOrAttachSessionUnlocked(cleanId, options = {}) {
     }
   });
 
+  const forwardBridgeMessage = async (m, maxAgeMs = 0) => {
+    const remoteJid = m?.key?.remoteJid || '';
+    if (
+      !remoteJid ||
+      remoteJid === 'status@broadcast' ||
+      remoteJid.endsWith('@g.us') ||
+      remoteJid.endsWith('@newsletter') ||
+      remoteJid.endsWith('@broadcast')
+    ) {
+      return;
+    }
+
+    const tsSeconds = Number(m.messageTimestamp || 0);
+    if (maxAgeMs > 0 && tsSeconds > 0 && Date.now() - tsSeconds * 1000 > maxAgeMs) {
+      return;
+    }
+
+    const extracted = extractMessageContent(m.message);
+    if (!extracted) return;
+
+    const resolved = await resolveRemotePhone(sock, m.key);
+    if (!resolved?.phone) return;
+
+    let mediaBase64 = null;
+    if (extracted.hasMedia) {
+      try {
+        const buf = await downloadMediaMessage(
+          m,
+          'buffer',
+          {},
+          {
+            logger,
+            reuploadRequest: sock.updateMediaMessage,
+          }
+        );
+        if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
+          mediaBase64 = buf.toString('base64');
+        }
+      } catch {
+        // Forward text/caption metadata even if media download fails
+      }
+    }
+
+    const timestampIso =
+      tsSeconds > 0
+        ? new Date(tsSeconds * 1000).toISOString()
+        : new Date().toISOString();
+
+    await postWebhook(rt.meta.webhookUrl, {
+      event: 'message.upsert',
+      sessionId: cleanId,
+      messageId: m.key?.id || `qr_${crypto.randomUUID()}`,
+      fromMe: Boolean(m.key?.fromMe),
+      remoteJid: resolved.jid,
+      remotePhone: resolved.phone.replace(/\D/g, ''),
+      remoteName: !m.key?.fromMe ? m.pushName || null : null,
+      messageType: extracted.messageType,
+      contentText: extracted.text || '',
+      mediaBase64,
+      mediaMimeType: extracted.mimeType || null,
+      filename: extracted.filename || null,
+      timestamp: timestampIso,
+    });
+  };
+
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (rt.sock !== sock) return;
-    if (type !== 'notify' || !Array.isArray(messages)) return;
+    if ((type !== 'notify' && type !== 'append') || !Array.isArray(messages)) return;
+
+    // For 'append' (reconnect/phone sync), only sync messages from the last 24h
+    const maxAgeMs = type === 'append' ? 24 * 60 * 60 * 1000 : 0;
 
     for (const m of messages) {
       try {
-        const remoteJid = m?.key?.remoteJid || '';
-        if (
-          !remoteJid ||
-          remoteJid === 'status@broadcast' ||
-          remoteJid.endsWith('@g.us') ||
-          remoteJid.endsWith('@newsletter') ||
-          remoteJid.endsWith('@broadcast')
-        ) {
-          continue;
-        }
-
-        const extracted = extractMessageContent(m.message);
-        if (!extracted) continue;
-
-        const resolved = await resolveRemotePhone(sock, m.key);
-        if (!resolved?.phone) continue;
-
-        let mediaBase64 = null;
-        if (extracted.hasMedia) {
-          try {
-            const buf = await downloadMediaMessage(
-              m,
-              'buffer',
-              {},
-              {
-                logger,
-                reuploadRequest: sock.updateMediaMessage,
-              }
-            );
-            if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
-              mediaBase64 = buf.toString('base64');
-            }
-          } catch {
-            // Forward text/caption metadata even if media download fails
-          }
-        }
-
-        const tsSeconds = Number(m.messageTimestamp || 0);
-        const timestampIso =
-          tsSeconds > 0
-            ? new Date(tsSeconds * 1000).toISOString()
-            : new Date().toISOString();
-
-        await postWebhook(rt.meta.webhookUrl, {
-          event: 'message.upsert',
-          sessionId: cleanId,
-          messageId: m.key?.id || `qr_${crypto.randomUUID()}`,
-          fromMe: Boolean(m.key?.fromMe),
-          remoteJid: resolved.jid,
-          remotePhone: resolved.phone.replace(/\D/g, ''),
-          remoteName: !m.key?.fromMe ? m.pushName || null : null,
-          messageType: extracted.messageType,
-          contentText: extracted.text || '',
-          mediaBase64,
-          mediaMimeType: extracted.mimeType || null,
-          filename: extracted.filename || null,
-          timestamp: timestampIso,
-        });
+        await forwardBridgeMessage(m, maxAgeMs);
       } catch (err) {
         console.warn('[wa-bridge] messages.upsert item error:', err?.message || err);
+      }
+    }
+  });
+
+  sock.ev.on('messaging-history.set', async ({ messages }) => {
+    if (rt.sock !== sock || !Array.isArray(messages) || messages.length === 0) return;
+    const cutoffMs = 24 * 60 * 60 * 1000;
+    const recent = messages
+      .filter((m) => {
+        const ts = Number(m?.messageTimestamp || 0);
+        return ts > 0 && Date.now() - ts * 1000 <= cutoffMs;
+      })
+      .slice(-50);
+
+    for (const m of recent) {
+      try {
+        await forwardBridgeMessage(m, cutoffMs);
+      } catch (err) {
+        console.warn('[wa-bridge] history item error:', err?.message || err);
+      }
+    }
+  });
+
+  sock.ev.on('messages.update', async (updates) => {
+    if (rt.sock !== sock || !Array.isArray(updates)) return;
+    for (const u of updates) {
+      try {
+        const msgId = u?.key?.id;
+        const rawStatus = u?.update?.status;
+        if (!msgId || typeof rawStatus !== 'number') continue;
+        // Baileys WAMessageStatus: 2=SERVER_ACK(sent), 3=DELIVERY_ACK(delivered), 4=READ(read), 5=PLAYED(read)
+        const mappedStatus =
+          rawStatus >= 4 ? 'read' : rawStatus === 3 ? 'delivered' : rawStatus === 2 ? 'sent' : null;
+        if (!mappedStatus) continue;
+        await postWebhook(rt.meta.webhookUrl, {
+          event: 'message.status',
+          sessionId: cleanId,
+          messageId: msgId,
+          status: mappedStatus,
+        });
+      } catch (err) {
+        console.warn('[wa-bridge] messages.update error:', err?.message || err);
       }
     }
   });

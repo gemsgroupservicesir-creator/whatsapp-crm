@@ -435,6 +435,20 @@ function InboxPageInner() {
   }, []);
 
   /**
+   * Live-sync heartbeat so every agent's WhatsApp messages stay synced
+   * in real time even if Supabase Realtime is throttled or disconnected.
+   */
+  useEffect(() => {
+    const intervalMs = isConnected ? 12_000 : 5_000;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setResyncToken((n) => n + 1);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [isConnected]);
+
+  /**
    * Manual refresh trigger for the thread-header refresh button.
    * Bumps the same resyncToken the reconnect / visibility paths use,
    * so it goes through the existing dedupe & refetch plumbing — no

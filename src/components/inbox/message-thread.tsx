@@ -387,14 +387,20 @@ export function MessageThread({
   // separate from the unread-reset effect so that incoming messages
   // arriving while the thread is open don't trigger a full refetch —
   // they only flip hasUnread, which only the reset effect listens to.
+  const lastFetchedConvIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!conversationId) return;
 
     const supabase = createClient();
     let cancelled = false;
+    const isConvSwitch = lastFetchedConvIdRef.current !== conversationId;
+    lastFetchedConvIdRef.current = conversationId;
 
     (async () => {
-      setLoading(true);
+      if (isConvSwitch) {
+        setLoading(true);
+      }
 
       const { data, error } = await supabase
         .from("messages")
@@ -417,7 +423,7 @@ export function MessageThread({
         onMessagesLoadedRef.current(newestPage, conversationId);
       }
 
-      if (!cancelled) setLoading(false);
+      if (!cancelled && isConvSwitch) setLoading(false);
     })();
 
     return () => {

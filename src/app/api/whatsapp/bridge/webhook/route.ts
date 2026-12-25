@@ -23,9 +23,11 @@ const CHAT_MEDIA_BUCKET = 'chat-media';
 type BridgeContentType = 'text' | 'image' | 'video' | 'audio' | 'document';
 
 interface NormalizedBridgeMessageEvent {
-  event: 'message.upsert' | 'session.status' | 'ignored';
+  event: 'message.upsert' | 'message.status' | 'session.status' | 'ignored';
   sessionId: string;
   status?: AgentQrStatus;
+  messageId?: string;
+  deliveryStatus?: 'sent' | 'delivered' | 'read';
   phoneNumber?: string | null;
   pushName?: string | null;
   jid?: string | null;
@@ -62,6 +64,23 @@ function normalizeIncomingPayload(
       pairingPhone: typeof raw.pairingPhone === 'string' ? raw.pairingPhone : null,
       lastError: typeof raw.lastError === 'string' ? raw.lastError : null,
     };
+  }
+
+  if (
+    raw.event === 'message.status' &&
+    typeof raw.sessionId === 'string' &&
+    typeof raw.messageId === 'string'
+  ) {
+    const s = raw.status;
+    if (s === 'sent' || s === 'delivered' || s === 'read') {
+      return {
+        event: 'message.status',
+        sessionId: raw.sessionId,
+        messageId: raw.messageId,
+        deliveryStatus: s,
+      };
+    }
+    return { event: 'ignored', sessionId: raw.sessionId };
   }
 
   if (raw.event === 'message.upsert' && typeof raw.sessionId === 'string') {
@@ -272,6 +291,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, event: 'session.status' });
     }
 
+    if (normalized.event === 'message.status' && normalized.messageId && normalized.deliveryStatus) {
+      await admin
+        .from('messages')
+        .update({ status: normalized.deliveryStatus })
+        .eq('message_id', normalized.messageId);
+      return NextResponse.json({ ok: true, event: 'message.status' });
+    }
+
     // message.upsert
     const msg = normalized.message;
     if (!msg || !msg.remotePhone || !isValidE164(msg.remotePhone)) {
@@ -451,6 +478,10 @@ export async function POST(request: Request) {
     };
     if (!msg.fromMe) {
       convPatch.unread_count = (conversation.unread_count || 0) + 1;
+      convPatch.last_inbound_at = msg.timestampIso;
+    } else {
+      convPatch.last_reply_at = msg.timestampIso;
+      convPatch.unread_count = 0;
     }
 
     if (!conversation.assigned_agent_id) {
